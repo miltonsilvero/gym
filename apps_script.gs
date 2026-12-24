@@ -1,0 +1,89 @@
+// Pegar en Google Sheets -> Extensiones -> Apps Script
+// Luego: Implementar -> Nueva implementación (o Administrar implementaciones -> Editar -> Nueva versión)
+// Aplicación web -> Ejecutar como: Yo -> Quién tiene acceso: Cualquier persona
+
+function doGet(e) {
+  var action = (e && e.parameter && e.parameter.action) ? e.parameter.action : 'load';
+  if (action === 'load') {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName('EstadoApp');
+    if (!sheet) {
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, state: null }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+    var raw = sheet.getRange('A2').getValue();
+    return ContentService.createTextOutput(JSON.stringify({ ok: true, state: raw ? JSON.parse(raw) : null }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+  return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON);
+}
+
+function doPost(e) {
+  try {
+    var payload = JSON.parse(e.postData.contents);
+    if (payload.action === 'sync_all') {
+      var ss = SpreadsheetApp.getActiveSpreadsheet();
+      var state = payload.state || {};
+      var prs = payload.prs || [];
+
+      // 1. EstadoApp (JSON completo incluyendo perfiles, rutinas e historial de rotación)
+      var shState = getOrCreateSheet(ss, 'EstadoApp', ['JSON_Estado', 'Actualizado']);
+      shState.getRange('A2').setValue(JSON.stringify(state));
+      shState.getRange('B2').setValue(new Date().toISOString());
+
+      // Resolver lista de perfiles (multi-perfil o perfil único)
+      var multi = (state._multiProfile && state._multiProfile.profiles) ? state._multiProfile.profiles : null;
+      var profileEntries = multi ? Object.keys(multi).map(function(k) { return multi[k]; }) : [{ name: 'Principal', state: state }];
+
+      // 2. Sesiones
+      var shSess = getOrCreateSheet(ss, 'Sesiones', ['Perfil', 'Fecha', 'Dia', 'Entorno', 'Duracion_seg', 'Series', 'Volumen_kg', 'Detalle']);
+      if (shSess.getLastRow() > 1) shSess.getRange(2, 1, shSess.getLastRow() - 1, 8).clearContent();
+      var sessRows = [];
+      profileEntries.forEach(function(prof) {
+        var hist = (prof.state && prof.state.history) ? prof.state.history : [];
+        hist.forEach(function(s) {
+          var det = (s.exercises || []).map(function(ex) {
+            return ex.name + ': ' + (ex.sets || []).map(function(st) { return (st.weight || 0) + 'x' + (st.reps || 0); }).join(', ');
+          }).join(' | ');
+          sessRows.push([prof.name || 'Principal', s.date, s.dayTitle, s.env, s.durationSec || 0, s.completedSets || 0, s.totalVolume || 0, det]);
+        });
+      });
+      if (sessRows.length) shSess.getRange(2, 1, sessRows.length, 8).setValues(sessRows);
+
+      // 3. PesoCorporal
+      var shWeight = getOrCreateSheet(ss, 'PesoCorporal', ['Perfil', 'Fecha', 'Peso_kg', 'Nota']);
+      if (shWeight.getLastRow() > 1) shWeight.getRange(2, 1, shWeight.getLastRow() - 1, 4).clearContent();
+      var wRows = [];
+      profileEntries.forEach(function(prof) {
+        var ws = (prof.state && prof.state.weights) ? prof.state.weights : [];
+        ws.forEach(function(w) { wRows.push([prof.name || 'Principal', w.date, w.kg, w.note || '']); });
+      });
+      if (wRows.length) shWeight.getRange(2, 1, wRows.length, 4).setValues(wRows);
+
+      // 4. PRs_Resumen
+      var shPr = getOrCreateSheet(ss, 'PRs_Resumen', ['Perfil', 'Ejercicio', 'Musculo', 'Mejor_Peso_kg', 'Reps', '1RM_Est_kg', 'Mejor_Vol_Serie', 'Fecha']);
+      if (shPr.getLastRow() > 1) shPr.getRange(2, 1, shPr.getLastRow() - 1, 8).clearContent();
+      var prRows = prs.map(function(p) {
+        return [p.profileName || 'Principal', p.name, p.muscle, p.bestWeight, p.bestWeightReps, p.est1RM, p.bestSetVol, p.date];
+      });
+      if (prRows.length) shPr.getRange(2, 1, prRows.length, 8).setValues(prRows);
+
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, syncedAt: new Date().toISOString() }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Acción desconocida' }))
+      .setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: err.message }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}
+
+function getOrCreateSheet(ss, name, headers) {
+  var sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    sheet = ss.insertSheet(name);
+  }
+  sheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+  return sheet;
+}

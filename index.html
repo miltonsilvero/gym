@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0B0D10" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Rutina Híbrida Tracker · Gym y Casa</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./icons/icon.svg" />
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body data-env="gym">
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <div class="app-shell">
+    <!-- TOP HEADER -->
+    <header class="top-header">
+      <div class="header-main">
+        <div class="header-title-wrap">
+          <div class="header-top-row">
+            <span class="env-badge" id="envBadge">GYM</span>
+            <button type="button" class="sync-pill" id="syncStatusPill" aria-label="Estado de sincronización con Google Sheets">
+              <span class="sync-dot" id="syncDot" aria-hidden="true"></span>
+              <span id="syncLabel">Solo local</span>
+            </button>
+            <button type="button" class="profile-pill" id="profilePillBtn" aria-label="Cambiar o crear perfil">
+              <span class="profile-avatar-sm" id="headerProfileInitial" aria-hidden="true">?</span>
+              <span class="profile-pill-name" id="headerProfileName">Perfil</span>
+            </button>
+          </div>
+          <h1 class="session-title" id="sessionTitle">Torso A: Pecho y Espalda</h1>
+        </div>
+        <div class="header-metrics" id="workoutMetrics">
+          <button type="button" class="metric-pill tabular" id="sessionTimerBtn" aria-label="Cronómetro de sesión">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            <span id="sessionTimerText">00:00</span>
+          </button>
+          <div class="metric-pill tabular" id="progressBadge" aria-label="Series completadas">0/0</div>
+        </div>
+      </div>
+      <div class="progress-track" id="progressTrack" aria-hidden="true">
+        <div class="progress-fill" id="progressFill"></div>
+      </div>
+      <div class="day-tabs-wrap" id="dayTabs" role="tablist" aria-label="Días de la rutina"></div>
+    </header>
+
+    <!-- MAIN CONTENT -->
+    <main class="app-main" id="appMain">
+      <!-- VIEW 1: ENTRENAR -->
+      <section class="view-section active" id="view-train" aria-label="Entrenar">
+        <div class="day-summary-banner" id="daySummaryBanner"></div>
+        <div id="exerciseList"></div>
+        <button type="button" class="btn-outline full-btn" id="addExerciseToDayBtn">
+          + Agregar ejercicio a este día
+        </button>
+        <button type="button" class="finish-btn" id="finishWorkoutBtn">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>
+          <span>Terminar y guardar sesión</span>
+        </button>
+      </section>
+
+      <!-- VIEW 2: RUTINAS -->
+      <section class="view-section" id="view-routines" aria-label="Armador de rutinas">
+        <div class="panel-card">
+          <div class="section-heading">
+            <h2>Tus Rutinas</h2>
+            <button type="button" class="btn-solid compact-btn" id="openNewRoutineBtn">+ Nueva rutina</button>
+          </div>
+          <div id="routinesList"></div>
+        </div>
+
+        <div class="panel-card" id="routineEditorCard">
+          <div class="section-heading">
+            <h2 id="routineEditorTitle">Configurar días y rotación</h2>
+          </div>
+          <div class="day-tabs-inline" id="builderDayTabs"></div>
+          <div id="builderDayConfig"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: PROGRESO / ANALÍTICAS -->
+      <section class="view-section" id="view-progress" aria-label="Progreso y analíticas">
+        <div class="subtab-bar" role="tablist" aria-label="Secciones de progreso">
+          <button type="button" class="subtab-btn active" data-progress-tab="analytics" role="tab" aria-selected="true">Analíticas</button>
+          <button type="button" class="subtab-btn" data-progress-tab="history" role="tab" aria-selected="false">Historial (<span id="historyTabCount">0</span>)</button>
+        </div>
+
+        <div id="progressAnalyticsPane">
+          <div class="range-chips-row" id="analyticsRangeRow" role="group" aria-label="Rango temporal">
+            <button type="button" class="filter-chip" data-range="7">7 días</button>
+            <button type="button" class="filter-chip active" data-range="30">30 días</button>
+            <button type="button" class="filter-chip" data-range="90">90 días</button>
+            <button type="button" class="filter-chip" data-range="all">Todo</button>
+          </div>
+
+          <!-- 1. BODY HEATMAP -->
+          <div class="panel-card">
+            <div class="section-heading stack-xs">
+              <h2>Mapa de Calor Muscular</h2>
+              <div class="segmented-toggle" role="group" aria-label="Métrica del mapa de calor">
+                <button type="button" class="seg-btn active" data-hm-metric="sets">Series ef.</button>
+                <button type="button" class="seg-btn" data-hm-metric="freq">Frecuencia</button>
+              </div>
+            </div>
+            <div id="heatmapContainer"></div>
+          </div>
+
+          <!-- 2. CONSISTENCIA / CALENDARIO -->
+          <div class="panel-card">
+            <div class="section-heading">
+              <h2>Consistencia Semanal</h2>
+              <span class="heading-sub" id="consistencyBadge">0 sesiones</span>
+            </div>
+            <div class="stats-grid-3" id="consistencyStats"></div>
+            <div class="cal-weekdays" aria-hidden="true">
+              <span>L</span><span>M</span><span>X</span><span>J</span><span>V</span><span>S</span><span>D</span>
+            </div>
+            <div class="cal-grid" id="consistencyGrid"></div>
+            <div class="chart-legend-row">
+              <span class="chart-legend-item"><span class="dot gym"></span>Gym</span>
+              <span class="chart-legend-item"><span class="dot casa"></span>Casa</span>
+              <span class="chart-legend-item"><span class="dot both"></span>Ambos</span>
+            </div>
+          </div>
+
+          <!-- 3. VOLUMEN SEMANAL -->
+          <div class="panel-card">
+            <div class="section-heading stack-xs">
+              <h2>Volumen Semanal</h2>
+              <div class="segmented-toggle" role="group" aria-label="Unidad de volumen semanal">
+                <button type="button" class="seg-btn active" data-vol-mode="kg">Kilogramos</button>
+                <button type="button" class="seg-btn" data-vol-mode="sets">Series</button>
+              </div>
+            </div>
+            <div class="chart-box" id="weeklyVolumeChart"></div>
+            <div class="chart-legend-row">
+              <span class="chart-legend-item"><span class="dot gym"></span>Gym</span>
+              <span class="chart-legend-item"><span class="dot casa"></span>Casa</span>
+            </div>
+          </div>
+
+          <!-- 4. EVOLUCIÓN DE FUERZA -->
+          <div class="panel-card">
+            <div class="section-heading">
+              <h2>Evolución de Fuerza</h2>
+              <span class="heading-sub">1RM Epley + Máx</span>
+            </div>
+            <label for="strengthExerciseSelect" class="sr-only">Elegir ejercicio</label>
+            <select id="strengthExerciseSelect" class="select-input"></select>
+            <div class="chart-box" id="strengthChart"></div>
+            <div class="chart-legend-row">
+              <span class="chart-legend-item"><span class="dot gold"></span>1RM Epley (kg)</span>
+              <span class="chart-legend-item"><span class="dot gym"></span>Peso Máx (kg)</span>
+            </div>
+          </div>
+
+          <!-- 5. PESO CORPORAL -->
+          <div class="panel-card">
+            <div class="section-heading">
+              <h2>Tendencia de Peso Corporal</h2>
+              <span class="heading-sub">Prom. móvil 7d</span>
+            </div>
+            <div class="stats-grid-3" id="weightStats"></div>
+            <div class="chart-box" id="weightChartWrap"></div>
+            <div class="chart-legend-row">
+              <span class="chart-legend-item"><span class="dot muted"></span>Diario</span>
+              <span class="chart-legend-item"><span class="dot casa"></span>Promedio móvil 7 días</span>
+            </div>
+            <div class="weight-form-row">
+              <div class="field-group weight-num-field">
+                <label for="newWeightInput" class="sr-only">Peso en kg</label>
+                <input type="text" inputmode="decimal" id="newWeightInput" class="text-input tabular" placeholder="Peso (ej: 86.4)" />
+              </div>
+              <div class="field-group weight-note-field">
+                <label for="newWeightNote" class="sr-only">Nota opcional</label>
+                <input type="text" id="newWeightNote" class="text-input" placeholder="Nota opcional..." />
+              </div>
+            </div>
+            <button type="button" class="btn-solid full-btn" id="addWeightBtn">Registrar peso</button>
+            <details class="weight-history-details">
+              <summary class="weight-history-summary">Ver historial de registros de peso</summary>
+              <div id="weightList"></div>
+            </details>
+          </div>
+
+          <!-- 6. DISTRIBUCIÓN POR MÚSCULO -->
+          <div class="panel-card">
+            <div class="section-heading">
+              <h2>Balance por Grupo Muscular</h2>
+              <span class="heading-sub">Series efectivas</span>
+            </div>
+            <div id="muscleDistContainer"></div>
+          </div>
+        </div>
+
+        <!-- SUB-PESTAÑA HISTORIAL -->
+        <div id="progressHistoryPane" hidden>
+          <div class="section-heading px-4">
+            <h2>Sesiones Guardadas</h2>
+            <span id="historyCountBadge" class="tabular heading-sub">0 sesiones</span>
+          </div>
+          <div id="historyList"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: PRs -->
+      <section class="view-section" id="view-prs" aria-label="Récords personales">
+        <div class="panel-card">
+          <div class="section-heading">
+            <h2>Básicos Destacados</h2>
+            <span class="heading-sub">1RM Epley</span>
+          </div>
+          <div class="featured-pr-grid" id="featuredPrGrid"></div>
+        </div>
+
+        <div class="panel-card compact-card">
+          <label for="prSearchInput" class="sr-only">Buscar ejercicio en tus PRs</label>
+          <input type="search" id="prSearchInput" class="text-input" placeholder="Buscar ejercicio en tus PRs..." />
+          <div class="chips-row mt-8" id="prFilterChips"></div>
+        </div>
+
+        <div id="prListContainer"></div>
+      </section>
+
+      <!-- VIEW 5: AJUSTES -->
+      <section class="view-section" id="view-settings" aria-label="Ajustes y sincronización">
+        <div class="panel-card" id="profileSettingsCard">
+          <div class="section-heading">
+            <h2>Perfil Activo</h2>
+            <span id="settingsProfileCount" class="heading-sub">0 perfiles</span>
+          </div>
+          <div class="active-profile-banner">
+            <div class="profile-avatar-lg" id="settingsProfileAvatar" aria-hidden="true">?</div>
+            <div class="active-profile-meta">
+              <div class="active-profile-name" id="settingsProfileName">Sin perfil</div>
+              <div class="active-profile-sub">Cada perfil guarda sus propias rutinas, historial, PRs y peso.</div>
+            </div>
+          </div>
+          <div class="btn-row-2 mt-8">
+            <button type="button" class="btn-solid" id="settingsSwitchProfileBtn">Cambiar / Crear perfil</button>
+            <button type="button" class="btn-outline" id="settingsLogoutBtn">Cerrar sesión</button>
+          </div>
+        </div>
+
+        <div class="panel-card" id="sheetsCard">
+          <div class="section-heading">
+            <h2>Sincronización Google Sheets</h2>
+            <span id="sheetsBadgeText" class="heading-sub">Sin configurar</span>
+          </div>
+          <p class="card-copy" id="sheetsSourceInfo">
+            Dejá tu URL fija en <code>js/config.js</code> para sincronización automática sin configuración, o sobreescribila acá solo para este navegador.
+          </p>
+          <label for="sheetsUrlInput" class="input-label">URL Web App (/exec)</label>
+          <input type="url" id="sheetsUrlInput" class="text-input" placeholder="https://script.google.com/macros/s/.../exec" />
+          <div class="btn-row-2 mt-8">
+            <button type="button" class="btn-solid" id="saveAndSyncSheetsBtn">Guardar y sincronizar</button>
+            <button type="button" class="btn-outline" id="clearOverrideUrlBtn">Usar config.js</button>
+          </div>
+          <div class="btn-row-2 mt-8">
+            <button type="button" class="btn-outline" id="pullSheetsBtn">Traer de Drive</button>
+            <button type="button" class="btn-outline" id="pushSheetsBtn">Subir a Drive</button>
+          </div>
+          <button type="button" class="btn-outline full-btn mt-8" id="toggleGasCodeBtn">
+            Ver / Copiar código de Google Apps Script
+          </button>
+          <div class="code-box" id="gasCodeBox">
+            <div class="code-box-head">
+              <span>Extensiones → Apps Script → Implementar como App Web (Cualquier persona)</span>
+              <button type="button" class="mini-action-btn accent-btn" id="copyGasCodeBtn">Copiar</button>
+            </div>
+            <pre id="gasCodePre"></pre>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="section-heading">
+            <h2>Preferencias de Entrenamiento</h2>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Auto-iniciar descanso</div>
+              <div class="setting-sub">Arranca el temporizador al marcar una serie (✓)</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="toggleAutoRest" />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Sonido y vibración</div>
+              <div class="setting-sub">Aviso suave al terminar descanso o isométrico</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="toggleSound" />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="section-heading">
+            <h2>Respaldo Local (JSON)</h2>
+          </div>
+          <div class="btn-row-2">
+            <button type="button" class="btn-outline" id="exportFileBtn">Descargar .json</button>
+            <button type="button" class="btn-outline" id="copyJsonBtn">Copiar JSON</button>
+          </div>
+          <div class="btn-row-2 mt-8">
+            <label class="btn-outline file-label">
+              Importar archivo
+              <input type="file" id="importFileInput" accept=".json,application/json" hidden />
+            </label>
+            <button type="button" class="btn-outline" id="openPasteImportBtn">Pegar JSON</button>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="section-heading">
+            <h2 class="danger-title">Zona de Peligro</h2>
+          </div>
+          <button type="button" class="btn-danger full-btn" id="resetAllBtn">Reiniciar datos de fábrica</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- FLOATING REST TIMER (SIEMPRE POR ENCIMA DE LA BARRA INFERIOR) -->
+  <aside class="rest-bar" id="restBar" aria-label="Temporizador de descanso" aria-hidden="true">
+    <div class="rest-left">
+      <span class="rest-label" id="restExerciseLabel">Descanso</span>
+      <span class="rest-time tabular" id="restTimeDisplay">01:30</span>
+    </div>
+    <div class="rest-controls">
+      <button type="button" class="rest-btn tabular" id="restMinusBtn">-15s</button>
+      <button type="button" class="rest-btn tabular" id="restPlusBtn">+15s</button>
+      <button type="button" class="rest-btn primary" id="restToggleBtn">Pausa</button>
+      <button type="button" class="rest-btn" id="restCloseBtn" aria-label="Cerrar temporizador">✕</button>
+    </div>
+  </aside>
+
+  <!-- FIXED BOTTOM NAVIGATION (5 TABS - SIEMPRE VISIBLE) -->
+  <nav class="bottom-nav" aria-label="Navegación principal">
+    <div class="bottom-nav-inner">
+      <button type="button" class="nav-item active" data-view="train" aria-current="page">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6.5 6.5h11M6.5 17.5h11M4 10v4M20 10v4M7 8v8M17 8v8M9 12h6"/></svg>
+        <span>Entrenar</span>
+      </button>
+      <button type="button" class="nav-item" data-view="routines">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="12" height="4" rx="1"/><rect x="3" y="16" width="16" height="4" rx="1"/></svg>
+        <span>Rutinas</span>
+      </button>
+      <button type="button" class="nav-item" data-view="progress">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8"/><path d="M17 7h4v4"/></svg>
+        <span>Progreso</span>
+      </button>
+      <button type="button" class="nav-item" data-view="prs">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 01-10 0V4zM7 6H4v2a3 3 0 003 3M17 6h3v2a3 3 0 01-3 3"/></svg>
+        <span>PRs</span>
+      </button>
+      <button type="button" class="nav-item" data-view="settings">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09a1.65 1.65 0 00-1-1.51 1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09a1.65 1.65 0 001.51-1 1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+        <span>Ajustes</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- GENERIC MODAL -->
+  <div class="modal-backdrop" id="modalBackdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle" hidden>
+    <div class="modal-box">
+      <h3 class="modal-title" id="modalTitle">Título</h3>
+      <div class="modal-desc" id="modalDesc"></div>
+      <div id="modalBody"></div>
+      <div class="modal-actions" id="modalActions"></div>
+    </div>
+  </div>
+
+  <!-- EXERCISE LIBRARY PICKER MODAL (250 EXERCISES) -->
+  <div class="modal-backdrop" id="pickerBackdrop" role="dialog" aria-modal="true" aria-labelledby="pickerTitle" hidden>
+    <div class="modal-box">
+      <div class="modal-head-row">
+        <h3 class="modal-title" id="pickerTitle">Editar ejercicio</h3>
+        <button type="button" class="mini-action-btn" id="pickerCloseBtn" aria-label="Cerrar selector">✕</button>
+      </div>
+      <div class="picker-scope-row" id="pickerScopeRow">
+        <button type="button" class="scope-btn active" data-scope="today">Cambiar solo hoy</button>
+        <button type="button" class="scope-btn" data-scope="fixed">Guardar en rutina fija</button>
+      </div>
+      <div class="picker-params-grid">
+        <div class="param-field">
+          <label for="pickerSetsInput">Series</label>
+          <input type="number" id="pickerSetsInput" class="tabular" min="1" max="12" value="3" />
+        </div>
+        <div class="param-field">
+          <label for="pickerTargetInput">Objetivo</label>
+          <input type="text" id="pickerTargetInput" value="8-10 reps" />
+        </div>
+        <div class="param-field">
+          <label for="pickerRestInput">Descanso (s)</label>
+          <input type="number" id="pickerRestInput" class="tabular" min="15" max="300" step="15" value="90" />
+        </div>
+      </div>
+      <label for="pickerSearchInput" class="sr-only">Buscar en 250 ejercicios</label>
+      <input type="search" id="pickerSearchInput" class="text-input" placeholder="Buscar en 250 ejercicios (nombre, músculo, equipo)..." />
+      <div class="picker-filters-row">
+        <select id="pickerLocationFilter" class="select-input compact-select" aria-label="Filtrar por lugar">
+          <option value="all">Lugar: Todos</option>
+          <option value="gym">Gym</option>
+          <option value="casa">Casa</option>
+        </select>
+        <select id="pickerModalityFilter" class="select-input compact-select" aria-label="Filtrar por modalidad">
+          <option value="all">Modalidad: Todas</option>
+          <option value="standard">Estándar</option>
+          <option value="isometric">Isométrico</option>
+          <option value="dropset">Dropset</option>
+          <option value="rest_pause">Rest-Pause</option>
+          <option value="descending_failure">Descendente</option>
+          <option value="pyramid">Piramidal</option>
+          <option value="amrap">AMRAP</option>
+        </select>
+      </div>
+      <div class="chips-row" id="pickerMuscleChips"></div>
+      <div class="picker-count-line" id="pickerCountLine">250 ejercicios</div>
+      <div class="library-list" id="pickerLibraryList"></div>
+      <div class="modal-actions split-actions">
+        <button type="button" class="btn-danger" id="pickerDeleteBtn">Eliminar del día</button>
+        <div class="modal-actions-right">
+          <button type="button" class="btn-outline" id="pickerCancelBtn">Cancelar</button>
+          <button type="button" class="btn-solid" id="pickerConfirmBtn">Aplicar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- NEW CUSTOM ROUTINE MODAL -->
+  <div class="modal-backdrop" id="newRoutineBackdrop" role="dialog" aria-modal="true" aria-labelledby="newRoutineTitle" hidden>
+    <div class="modal-box">
+      <div class="modal-head-row">
+        <h3 class="modal-title" id="newRoutineTitle">Crear rutina a medida</h3>
+        <button type="button" class="mini-action-btn" id="newRoutineCloseBtn" aria-label="Cerrar creador">✕</button>
+      </div>
+      <div class="field-group">
+        <label for="newRoutineNameInput" class="input-label">Nombre de la rutina</label>
+        <input type="text" id="newRoutineNameInput" class="text-input" placeholder="Ej: Upper/Lower 4 días Híbrida" />
+      </div>
+      <div class="field-group mt-8">
+        <label class="input-label">Cantidad de días (1 a 7)</label>
+        <div class="days-count-row" id="newRoutineDaysCountRow"></div>
+      </div>
+      <div id="newRoutineDaysEditor" class="new-routine-days-list"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn-outline" id="newRoutineCancelBtn">Cancelar</button>
+        <button type="button" class="btn-solid" id="newRoutineCreateBtn">Generar y activar rutina</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PROFILE SELECTOR / LOGIN MODAL (SOLO NOMBRE DE USUARIO, SIN CONTRASEÑA) -->
+  <div class="modal-backdrop" id="profileBackdrop" role="dialog" aria-modal="true" aria-labelledby="profileModalTitle" hidden>
+    <div class="modal-box">
+      <div class="modal-head-row">
+        <h3 class="modal-title" id="profileModalTitle">¿Quién entrena hoy?</h3>
+        <button type="button" class="mini-action-btn" id="profileModalCloseBtn" aria-label="Cerrar perfiles">✕</button>
+      </div>
+      <p class="modal-desc" id="profileModalDesc">
+        Elegí tu perfil o escribí un nombre de usuario para crear uno nuevo. No necesita contraseña.
+      </p>
+
+      <form id="profileCreateForm" class="profile-create-form" autocomplete="off">
+        <label for="profileNameInput" class="input-label">Nombre de usuario</label>
+        <div class="profile-input-row">
+          <input type="text" id="profileNameInput" class="text-input" placeholder="Ej: Milton, Sofía..." maxlength="28" required />
+          <button type="submit" class="btn-solid" id="profileSubmitBtn">Entrar</button>
+        </div>
+        <div class="profile-form-hint">Si el nombre ya existe, iniciás sesión directo en ese perfil.</div>
+      </form>
+
+      <div id="profileListSection" class="profile-list-section">
+        <div class="input-label">Perfiles guardados</div>
+        <div id="profileCardsList" class="profile-cards-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+{
+  "name": "Rutina Híbrida Tracker",
+  "short_name": "Rutina Gym",
+  "description": "Tracker de entrenamiento híbrido Gym y Casa con analíticas, mapa de calor muscular y sincronización con Google Sheets.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0B0D10",
+  "theme_color": "#0B0D10",
+  "lang": "es",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
