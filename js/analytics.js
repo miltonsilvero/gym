@@ -724,6 +724,108 @@ export function renderMuscleDistributionHTML(stats) {
   }).join('');
 }
 
+/**
+ * Resumen de rendimiento de un perfil para ranking y comparación entre amigos.
+ */
+export function computeProfileSummary(profileMeta, profileState, rangeKey = '30') {
+  const allHistory = profileState?.history || [];
+  const ranged = filterByRange(allHistory, rangeKey);
+  const distinctDays = new Set(ranged.map(s => String(s.date || '').slice(0, 10)).filter(Boolean));
+  const totalSets = ranged.reduce((acc, s) => acc + (Number(s.completedSets) || 0), 0);
+  const totalVolume = ranged.reduce((acc, s) => acc + (Number(s.totalVolume) || 0), 0);
+  const gymSessions = ranged.filter(s => s.env !== 'casa').length;
+  const casaSessions = ranged.filter(s => s.env === 'casa').length;
+
+  const cons = computeConsistency(allHistory);
+  const { stats } = computeMuscleMetrics(allHistory, rangeKey);
+  const muscleList = Object.values(stats);
+  const sortedDesc = [...muscleList].sort((a, b) => b.effectiveSets - a.effectiveSets);
+  const sortedAsc = [...muscleList].sort((a, b) => a.effectiveSets - b.effectiveSets);
+
+  const mostTrained = sortedDesc[0] && sortedDesc[0].effectiveSets > 0 ? sortedDesc[0] : null;
+  const leastTrained = mostTrained ? sortedAsc[0] : null;
+  const prs = computeAllPRs(allHistory);
+
+  return {
+    id: profileMeta.id,
+    name: profileMeta.name,
+    sessions: ranged.length,
+    totalAllSessions: allHistory.length,
+    gymDays: distinctDays.size,
+    gymSessions,
+    casaSessions,
+    totalSets,
+    totalVolume: Math.round(totalVolume),
+    weekStreak: cons.weekStreak,
+    thisWeekCount: cons.thisWeekCount,
+    muscleStats: stats,
+    mostTrained,
+    leastTrained,
+    prs
+  };
+}
+
+/**
+ * Comparativa cara a cara entre dos perfiles (días, volumen, músculos y duelo de PRs).
+ */
+export function computeFriendComparison(myMeta, myState, friendMeta, friendState, rangeKey = '30') {
+  const me = computeProfileSummary(myMeta, myState, rangeKey);
+  const friend = computeProfileSummary(friendMeta, friendState, rangeKey);
+
+  // Duelo de PRs: primero ejercicios compartidos, luego los mejores PRs de cada uno
+  const myPrMap = new Map(me.prs.map(p => [p.libId || p.name, p]));
+  const frPrMap = new Map(friend.prs.map(p => [p.libId || p.name, p]));
+  const allKeys = new Set([...myPrMap.keys(), ...frPrMap.keys()]);
+
+  const prDuels = [];
+  allKeys.forEach(key => {
+    const a = myPrMap.get(key) || null;
+    const b = frPrMap.get(key) || null;
+    const name = a?.name || b?.name || key;
+    const muscle = a?.muscle || b?.muscle || '';
+    const my1RM = a?.est1RM || 0;
+    const fr1RM = b?.est1RM || 0;
+    const shared = !!(a && b);
+    let winner = null;
+    if (shared) {
+      if (my1RM > fr1RM) winner = 'me';
+      else if (fr1RM > my1RM) winner = 'friend';
+      else winner = 'tie';
+    }
+    prDuels.push({
+      key,
+      name,
+      muscle,
+      shared,
+      my1RM,
+      myBest: a ? `${a.bestWeight}x${a.bestWeightReps}` : '-',
+      friend1RM: fr1RM,
+      friendBest: b ? `${b.bestWeight}x${b.bestWeightReps}` : '-',
+      winner,
+      diffKg: Math.round(Math.abs(my1RM - fr1RM) * 10) / 10
+    });
+  });
+
+  prDuels.sort((x, y) => {
+    if (x.shared !== y.shared) return x.shared ? -1 : 1;
+    return Math.max(y.my1RM, y.friend1RM) - Math.max(x.my1RM, x.friend1RM);
+  });
+
+  const muscleCompare = HEATMAP_MUSCLES.map(mId => ({
+    id: mId,
+    label: MUSCLE_LABELS[mId] || mId,
+    mySets: me.muscleStats[mId]?.effectiveSets || 0,
+    friendSets: friend.muscleStats[mId]?.effectiveSets || 0
+  })).sort((a, b) => (b.mySets + b.friendSets) - (a.mySets + a.friendSets));
+
+  return {
+    me,
+    friend,
+    prDuels: prDuels.slice(0, 12),
+    muscleCompare
+  };
+}
+
 function escapeHTML(str) {
   return String(str ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 }

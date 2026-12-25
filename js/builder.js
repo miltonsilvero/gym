@@ -23,6 +23,43 @@ export const ROUTINE_STYLES = [
 ];
 
 export const DEFAULT_HOME_EQUIPMENT = ['peso_corporal', 'mancuernas', 'banco', 'banda', 'barra_fija'];
+export const WEEKDAY_LABELS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+
+export function createBlankDay(idx = 0, overrides = {}) {
+  const shortDay = overrides.shortDay || WEEKDAY_LABELS[idx % WEEKDAY_LABELS.length] || `D${idx + 1}`;
+  const env = overrides.env === 'casa' ? 'casa' : 'gym';
+  const durationMin = overrides.durationMin || 60;
+  return {
+    id: overrides.id || `d_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+    shortDay,
+    env,
+    title: overrides.title || `Día ${idx + 1}`,
+    muscles: Array.isArray(overrides.muscles) && overrides.muscles.length
+      ? [...overrides.muscles]
+      : ['pecho', 'espalda'],
+    durationMin,
+    exerciseCount: overrides.exerciseCount || DURATION_TO_COUNT[durationMin] || 8,
+    style: overrides.style || 'clasico',
+    homeEquipment: Array.isArray(overrides.homeEquipment) && overrides.homeEquipment.length
+      ? [...overrides.homeEquipment]
+      : [...DEFAULT_HOME_EQUIPMENT],
+    slots: []
+  };
+}
+
+export function createBlankRoutine({ name = 'Mi Semana Personalizada', days = [] } = {}) {
+  const normalizedDays = days.length
+    ? days.map((d, idx) => createBlankDay(idx, d))
+    : [createBlankDay(0, { shortDay: 'Lun', title: 'Día 1' })];
+
+  return {
+    id: `rut_${Date.now().toString(36)}`,
+    name: String(name || '').trim() || 'Mi Semana Personalizada',
+    isPreset: false,
+    createdAt: new Date().toISOString().slice(0, 10),
+    days: normalizedDays
+  };
+}
 
 const INTENSITY_FINISHER_MODS = new Set(['dropset', 'descending_failure', 'rest_pause']);
 

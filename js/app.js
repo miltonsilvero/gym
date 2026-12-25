@@ -1,7 +1,7 @@
 /**
  * Controlador principal de Rutina Híbrida Tracker v2.
- * Coordina estado global, navegación fija, vistas, timers, armador de rutinas,
- * analíticas con mapa de calor y sincronización automática con Google Sheets.
+ * Coordina perfiles sin contraseña, rutinas libres y aleatorias, catálogo de 300 ejercicios,
+ * analíticas con mapa de calor, comparativa entre amigos por link y sync con Google Sheets.
  */
 import {
   EQUIPMENT_LABELS,
@@ -14,6 +14,7 @@ import {
   getExerciseById,
   resolveExerciseId
 } from '../data/exercises.js';
+import { svgIcon } from './icons.js';
 import { renderAnatomySVG } from './svg.js';
 import {
   ACTIVE_PROFILE_KEY,
@@ -35,9 +36,11 @@ import {
   DEFAULT_HOME_EQUIPMENT,
   DURATION_TO_COUNT,
   ROUTINE_STYLES,
+  WEEKDAY_LABELS,
+  createBlankDay,
+  createBlankRoutine,
   createDefaultHybridRoutine,
   extractIsoSeconds,
-  generateDaySlots,
   generateFullRoutine,
   rotateDaySlots
 } from './builder.js';
@@ -46,7 +49,9 @@ import {
   computeAllPRs,
   computeConsistency,
   computeExerciseProgression,
+  computeFriendComparison,
   computeMuscleMetrics,
+  computeProfileSummary,
   computeWeeklyVolume,
   computeWeightSeries,
   getTrackedExercises,
@@ -57,12 +62,14 @@ import {
   renderWeightChartSVG
 } from './analytics.js';
 
+const PENDING_FRIEND_KEY = 'rutina_hibrida_v2_pending_friend';
+
 /* ============================================================================
-   1. ESTADO GLOBAL Y MIGRACIÓN SEGURA (COMPATIBLE CON v1)
+   1. ESTADO GLOBAL (USUARIOS NUEVOS INICIAN SIN RUTINA) Y MIGRACIÓN SEGURA
    ============================================================================ */
 function buildActiveSetsForRoutine(routine) {
   const map = {};
-  (routine.days || []).forEach(day => {
+  (routine?.days || []).forEach(day => {
     map[day.id] = {};
     (day.slots || []).forEach(slot => {
       map[day.id][slot.slotId] = Array.from({ length: slot.setsCount || 3 }, () => ({
@@ -77,19 +84,17 @@ function buildActiveSetsForRoutine(routine) {
 }
 
 function buildInitialState() {
-  const preset = createDefaultHybridRoutine();
   return {
-    version: 3,
-    activeRoutineId: preset.id,
-    routines: [preset],
-    currentDayId: preset.days[0].id,
-    activeSetsByRoutine: {
-      [preset.id]: buildActiveSetsForRoutine(preset)
-    },
-    rotationHistory: [], // últimos ejercicios usados para memoria de rotación
+    version: 4,
+    activeRoutineId: null,
+    routines: [],
+    currentDayId: null,
+    activeSetsByRoutine: {},
+    friends: [],
+    rotationHistory: [],
     lastPerformance: {},
     history: [],
-    weights: [{ date: new Date().toISOString().slice(0, 10), kg: 87.0, note: 'Peso inicial' }],
+    weights: [],
     settings: { autoRest: true, sound: true }
   };
 }
@@ -119,9 +124,8 @@ function normalizeSlot(raw) {
 }
 
 function normalizeRoutine(rawRoutine) {
-  const fallback = createDefaultHybridRoutine();
   if (!rawRoutine || !Array.isArray(rawRoutine.days) || rawRoutine.days.length === 0) {
-    return fallback;
+    return createBlankRoutine({ name: rawRoutine?.name || 'Mi Rutina' });
   }
   return {
     id: rawRoutine.id || `rut_${Math.random().toString(36).slice(2, 8)}`,
@@ -130,12 +134,12 @@ function normalizeRoutine(rawRoutine) {
     createdAt: rawRoutine.createdAt || new Date().toISOString().slice(0, 10),
     days: rawRoutine.days.map((d, idx) => ({
       id: d.id || `d${idx + 1}`,
-      shortDay: d.shortDay || `D${idx + 1}`,
+      shortDay: d.shortDay || WEEKDAY_LABELS[idx % WEEKDAY_LABELS.length] || `D${idx + 1}`,
       env: d.env === 'casa' ? 'casa' : 'gym',
       title: d.title || `Día ${idx + 1}`,
       muscles: Array.isArray(d.muscles) && d.muscles.length ? d.muscles : ['pecho', 'espalda'],
       durationMin: d.durationMin || 60,
-      exerciseCount: d.exerciseCount || (Array.isArray(d.slots) ? d.slots.length : 8),
+      exerciseCount: d.exerciseCount || (Array.isArray(d.slots) && d.slots.length ? d.slots.length : 8),
       style: d.style || 'clasico',
       homeEquipment: Array.isArray(d.homeEquipment) && d.homeEquipment.length
         ? d.homeEquipment
@@ -150,7 +154,7 @@ function mergeStateSafely(parsed) {
   if (!parsed || typeof parsed !== 'object') return base;
 
   let routines = [];
-  if (Array.isArray(parsed.routines) && parsed.routines.length > 0) {
+  if (Array.isArray(parsed.routines)) {
     routines = parsed.routines.map(normalizeRoutine);
   } else if (parsed.routine && typeof parsed.routine === 'object') {
     // Migración transparente desde estado v1 (5 días fijos)
@@ -161,19 +165,20 @@ function mergeStateSafely(parsed) {
       }
     });
     routines = [preset];
-  } else {
-    routines = base.routines;
   }
 
-  const activeRoutineId = routines.some(r => r.id === parsed.activeRoutineId)
-    ? parsed.activeRoutineId
-    : routines[0].id;
-  const activeRoutine = routines.find(r => r.id === activeRoutineId) || routines[0];
-  const currentDayId = activeRoutine.days.some(d => d.id === parsed.currentDayId)
-    ? parsed.currentDayId
-    : activeRoutine.days[0].id;
+  let activeRoutineId = null;
+  let currentDayId = null;
+  if (routines.length > 0) {
+    activeRoutineId = routines.some(r => r.id === parsed.activeRoutineId)
+      ? parsed.activeRoutineId
+      : routines[0].id;
+    const activeRoutine = routines.find(r => r.id === activeRoutineId) || routines[0];
+    currentDayId = activeRoutine.days.some(d => d.id === parsed.currentDayId)
+      ? parsed.currentDayId
+      : (activeRoutine.days[0]?.id || null);
+  }
 
-  // Hidratar activeSetsByRoutine (soportando v1 activeSets y v2 activeSetsByRoutine)
   const activeSetsByRoutine = {};
   routines.forEach(rut => {
     const savedRutSets = parsed.activeSetsByRoutine?.[rut.id]
@@ -202,14 +207,12 @@ function mergeStateSafely(parsed) {
     });
   });
 
-  // Migrar keys de lastPerformance con IDs v1
   const lastPerformance = {};
   Object.entries(parsed.lastPerformance || {}).forEach(([k, val]) => {
     const resolved = resolveExerciseId(k) || k;
     lastPerformance[resolved] = val;
   });
 
-  // Migrar historial (normalizando libId si venía de v1)
   const history = Array.isArray(parsed.history)
     ? parsed.history.map(sess => ({
         ...sess,
@@ -228,22 +231,27 @@ function mergeStateSafely(parsed) {
       }))
     : [];
 
+  const friends = Array.isArray(parsed.friends)
+    ? [...new Set(parsed.friends.map(normalizeProfileId).filter(Boolean))]
+    : [];
+
   return {
-    version: 3,
+    version: 4,
     activeRoutineId,
     routines,
     currentDayId,
     activeSetsByRoutine,
+    friends,
     rotationHistory: Array.isArray(parsed.rotationHistory) ? parsed.rotationHistory.slice(-120) : [],
     lastPerformance,
     history,
-    weights: Array.isArray(parsed.weights) && parsed.weights.length ? parsed.weights : base.weights,
+    weights: Array.isArray(parsed.weights) ? parsed.weights : [],
     settings: { ...base.settings, ...(parsed.settings || {}) }
   };
 }
 
 /* ============================================================================
-   1B. GESTIÓN DE PERFILES (SIN CONTRASEÑA, SOLO NOMBRE DE USUARIO)
+   2. PERFILES (SOLO NOMBRE DE USUARIO) Y AMISTADES POR LINK
    ============================================================================ */
 function loadProfilesRegistry() {
   const raw = safeGetItem(PROFILES_KEY);
@@ -289,22 +297,36 @@ let currentView = 'train';
 let builderDayId = null;
 const openGuides = new Set();
 
-// Estado UI de Progreso / Analíticas
 const progressUI = {
-  subTab: 'analytics', // 'analytics' | 'history'
-  range: '30', // '7' | '30' | '90' | 'all'
-  heatmapMetric: 'sets', // 'sets' | 'freq'
+  subTab: 'analytics', // 'analytics' | 'prs' | 'history'
+  range: '30',
+  heatmapMetric: 'sets',
   selectedMuscle: null,
-  volumeMode: 'kg', // 'kg' | 'sets'
+  volumeMode: 'kg',
   selectedExerciseId: null
 };
 
-// Estado UI de PRs
+const friendsUI = {
+  range: '30', // '30' | 'all'
+  selectedFriendId: null
+};
+
 let prFilterMuscle = 'Todos';
 let prSearchQuery = '';
 
 function getActiveProfile() {
   return profiles.find(p => p.id === activeProfileId) || null;
+}
+
+function getActiveRoutine() {
+  if (!state.routines || state.routines.length === 0) return null;
+  return state.routines.find(r => r.id === state.activeRoutineId) || state.routines[0];
+}
+
+function getCurrentDay() {
+  const rut = getActiveRoutine();
+  if (!rut || !rut.days || rut.days.length === 0) return null;
+  return rut.days.find(d => d.id === state.currentDayId) || rut.days[0];
 }
 
 function saveState() {
@@ -316,6 +338,117 @@ function saveState() {
     saveProfilesRegistry(profiles);
   }
   saveProfileState(activeProfileId, state);
+}
+
+function ensureActiveSets(routineId, dayId, slotId, setsCount = 3) {
+  if (!state.activeSetsByRoutine[routineId]) state.activeSetsByRoutine[routineId] = {};
+  if (!state.activeSetsByRoutine[routineId][dayId]) state.activeSetsByRoutine[routineId][dayId] = {};
+  if (!Array.isArray(state.activeSetsByRoutine[routineId][dayId][slotId])) {
+    state.activeSetsByRoutine[routineId][dayId][slotId] = Array.from({ length: setsCount }, () => ({
+      weight: '',
+      reps: '',
+      done: false,
+      isPR: false
+    }));
+  }
+  return state.activeSetsByRoutine[routineId][dayId][slotId];
+}
+
+function recordRotationIds(ids = []) {
+  if (!ids.length) return;
+  state.rotationHistory = [...(state.rotationHistory || []), ...ids].slice(-120);
+}
+
+function captureFriendInviteFromURL() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const inviter = normalizeProfileId(params.get('addFriend') || '');
+    if (inviter) {
+      safeSetItem(PENDING_FRIEND_KEY, inviter);
+      params.delete('addFriend');
+      const nextSearch = params.toString();
+      const cleanUrl = `${window.location.pathname}${nextSearch ? '?' + nextSearch : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanUrl);
+    }
+  } catch {
+    // Entornos sin history API
+  }
+}
+
+function getMyFriendInviteUrl() {
+  const base = `${window.location.origin}${window.location.pathname}`;
+  return `${base}?addFriend=${encodeURIComponent(activeProfileId)}`;
+}
+
+function connectFriendsBidirectional(myId, otherId, { silent = false } = {}) {
+  const cleanOther = normalizeProfileId(otherId);
+  if (!myId || !cleanOther || myId === cleanOther) return false;
+
+  let changed = false;
+  if (!Array.isArray(state.friends)) state.friends = [];
+  if (!state.friends.includes(cleanOther)) {
+    state.friends.push(cleanOther);
+    changed = true;
+  }
+
+  // Vincular también en el perfil local del amigo si está en el mismo dispositivo/Sheet
+  const otherProf = profiles.find(p => p.id === cleanOther);
+  if (otherProf) {
+    const otherState = loadProfileState(cleanOther);
+    if (!Array.isArray(otherState.friends)) otherState.friends = [];
+    if (!otherState.friends.includes(myId)) {
+      otherState.friends.push(myId);
+      otherProf.updatedAt = new Date().toISOString();
+      saveProfileState(cleanOther, otherState);
+      saveProfilesRegistry(profiles);
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    saveState();
+    syncManager.autoSyncOnSave();
+  }
+
+  if (!silent) {
+    const displayName = otherProf ? otherProf.name : cleanOther;
+    showToast(`Ahora sos amigo de ${displayName}`);
+  }
+  return changed;
+}
+
+function removeFriendBidirectional(friendId) {
+  if (!activeProfileId || !friendId) return;
+  state.friends = (state.friends || []).filter(id => id !== friendId);
+  const otherProf = profiles.find(p => p.id === friendId);
+  if (otherProf) {
+    const otherState = loadProfileState(friendId);
+    otherState.friends = (otherState.friends || []).filter(id => id !== activeProfileId);
+    otherProf.updatedAt = new Date().toISOString();
+    saveProfileState(friendId, otherState);
+    saveProfilesRegistry(profiles);
+  }
+  if (friendsUI.selectedFriendId === friendId) {
+    friendsUI.selectedFriendId = null;
+  }
+  saveState();
+  renderFriendsView();
+  showToast('Amigo quitado de tu lista');
+  syncManager.autoSyncOnSave();
+}
+
+function processPendingFriendInvite() {
+  if (!activeProfileId) return;
+  const pendingId = normalizeProfileId(safeGetItem(PENDING_FRIEND_KEY) || '');
+  if (!pendingId) return;
+  safeRemoveItem(PENDING_FRIEND_KEY);
+  if (pendingId === activeProfileId) {
+    showToast('Ese es tu propio link de amigo');
+    return;
+  }
+  connectFriendsBidirectional(activeProfileId, pendingId, { silent: false });
+  friendsUI.selectedFriendId = pendingId;
+  if (currentView === 'friends') renderFriendsView();
 }
 
 function stopAllIsoTimers() {
@@ -360,6 +493,7 @@ function selectProfile(profileId, { silent = false } = {}) {
   builderDayId = null;
   progressUI.selectedMuscle = null;
   progressUI.selectedExerciseId = null;
+  friendsUI.selectedFriendId = null;
 
   activeProfileId = prof.id;
   safeSetItem(ACTIVE_PROFILE_KEY, activeProfileId);
@@ -367,6 +501,7 @@ function selectProfile(profileId, { silent = false } = {}) {
 
   updateProfileHeaderUI();
   closeProfileModal(true);
+  processPendingFriendInvite();
   renderAllActiveViews();
   if (!silent) showToast(`Sesión iniciada como ${prof.name}`);
   return true;
@@ -386,13 +521,16 @@ function createOrLoginProfile(rawName) {
     return;
   }
 
-  // Si es el primer perfil en el dispositivo y existía estado previo sin perfil, migrarlo sin perder datos
+  // Nuevo usuario entra SIEMPRE sin rutina (salvo migración única de estado legado con historial real)
   let initialState = buildInitialState();
   if (profiles.length === 0) {
     const legacyRaw = safeGetItem(STORAGE_KEY);
     if (legacyRaw) {
       try {
-        initialState = mergeStateSafely(JSON.parse(legacyRaw));
+        const parsedLegacy = JSON.parse(legacyRaw);
+        if (Array.isArray(parsedLegacy.history) && parsedLegacy.history.length > 0) {
+          initialState = mergeStateSafely(parsedLegacy);
+        }
         safeRemoveItem(STORAGE_KEY);
       } catch {
         initialState = buildInitialState();
@@ -471,11 +609,19 @@ function openProfileModal({ required = false } = {}) {
   const backdrop = document.getElementById('profileBackdrop');
   const closeBtn = document.getElementById('profileModalCloseBtn');
   const titleEl = document.getElementById('profileModalTitle');
+  const descEl = document.getElementById('profileModalDesc');
   const input = document.getElementById('profileNameInput');
+
+  const pendingInv = normalizeProfileId(safeGetItem(PENDING_FRIEND_KEY) || '');
+  const inviterProf = profiles.find(p => p.id === pendingInv);
 
   backdrop.dataset.required = required ? '1' : '0';
   closeBtn.style.display = required ? 'none' : 'inline-flex';
   titleEl.textContent = required ? '¿Quién entrena hoy?' : 'Cambiar o crear perfil';
+  descEl.textContent = pendingInv
+    ? `Te invitaron como amigo (${inviterProf ? inviterProf.name : pendingInv}). Elegí o creá tu perfil para conectarse automáticamente.`
+    : 'Elegí tu perfil o escribí tu nombre de usuario para crear uno nuevo. Sin contraseña.';
+
   input.value = '';
   renderProfileModalList();
   backdrop.hidden = false;
@@ -514,7 +660,7 @@ function renderProfileModalList() {
             <div class="profile-row-meta">${sessionsCount} ${sessionsCount === 1 ? 'sesión' : 'sesiones'} · ${pState.routines.length} ${pState.routines.length === 1 ? 'rutina' : 'rutinas'}</div>
           </span>
         </button>
-        <button type="button" class="mini-action-btn danger-btn" data-del-profile="${escapeAttr(p.id)}" aria-label="Eliminar perfil ${escapeAttr(p.name)}">✕</button>
+        <button type="button" class="mini-action-btn danger-btn" data-del-profile="${escapeAttr(p.id)}" aria-label="Eliminar perfil ${escapeAttr(p.name)}">${svgIcon('x', 14)}</button>
       </div>
     `;
   }).join('');
@@ -600,58 +746,48 @@ function mergeRemoteEnvelope(remoteState) {
       }
     });
 
+    // Sincronizar reciprocidad de amigos si otro perfil nos agregó desde otro dispositivo
+    if (activeProfileId) {
+      const myFriends = new Set(state.friends || []);
+      let addedReciprocal = false;
+      Object.values(remoteProfiles).forEach(rp => {
+        if (rp && rp.id && rp.id !== activeProfileId && Array.isArray(rp.state?.friends) && rp.state.friends.includes(activeProfileId)) {
+          if (!myFriends.has(rp.id)) {
+            myFriends.add(rp.id);
+            addedReciprocal = true;
+          }
+        }
+      });
+      if (addedReciprocal) {
+        state.friends = [...myFriends];
+        saveProfileState(activeProfileId, state);
+        activeUpdated = true;
+      }
+    }
+
     saveProfilesRegistry(profiles);
     updateProfileHeaderUI();
     if (!document.getElementById('profileBackdrop').hidden) {
       renderProfileModalList();
     }
-    if (activeUpdated) {
+    if (activeUpdated || currentView === 'friends') {
       renderAllActiveViews();
     }
     return;
   }
 
   // Compatibilidad con respaldo remoto v1 (sin _multiProfile)
-  if (activeProfileId) {
+  if (activeProfileId && Array.isArray(remoteState.history) && remoteState.history.length > 0 && state.history.length === 0) {
     state = mergeStateSafely(remoteState);
     saveState();
     renderAllActiveViews();
-  } else if (profiles.length === 0) {
-    // Guardar temporalmente para migrarlo automáticamente al primer perfil que cree el usuario
+  } else if (profiles.length === 0 && Array.isArray(remoteState.history) && remoteState.history.length > 0) {
     safeSetItem(STORAGE_KEY, JSON.stringify(mergeStateSafely(remoteState)));
   }
 }
 
-function getActiveRoutine() {
-  return state.routines.find(r => r.id === state.activeRoutineId) || state.routines[0];
-}
-
-function getCurrentDay() {
-  const rut = getActiveRoutine();
-  return rut.days.find(d => d.id === state.currentDayId) || rut.days[0];
-}
-
-function ensureActiveSets(routineId, dayId, slotId, setsCount = 3) {
-  if (!state.activeSetsByRoutine[routineId]) state.activeSetsByRoutine[routineId] = {};
-  if (!state.activeSetsByRoutine[routineId][dayId]) state.activeSetsByRoutine[routineId][dayId] = {};
-  if (!Array.isArray(state.activeSetsByRoutine[routineId][dayId][slotId])) {
-    state.activeSetsByRoutine[routineId][dayId][slotId] = Array.from({ length: setsCount }, () => ({
-      weight: '',
-      reps: '',
-      done: false,
-      isPR: false
-    }));
-  }
-  return state.activeSetsByRoutine[routineId][dayId][slotId];
-}
-
-function recordRotationIds(ids = []) {
-  if (!ids.length) return;
-  state.rotationHistory = [...(state.rotationHistory || []), ...ids].slice(-120);
-}
-
 /* ============================================================================
-   2. SYNC MANAGER (ZERO-CONFIG + OFFLINE QUEUE)
+   3. SYNC MANAGER
    ============================================================================ */
 const syncManager = new SyncManager({
   getState: () => buildSyncEnvelope(),
@@ -696,7 +832,7 @@ function updateSyncUI({ status, label, source, pending }) {
 }
 
 /* ============================================================================
-   3. AUDIO, HAPTICS Y CRONÓMETROS (SESIÓN, DESCANSO, ISOMÉTRICOS)
+   4. AUDIO, HAPTICS Y CRONÓMETROS
    ============================================================================ */
 let audioCtx = null;
 function playBeep(freq = 680, duration = 0.14, count = 2) {
@@ -725,7 +861,7 @@ function playBeep(freq = 680, duration = 0.14, count = 2) {
     }
     if (navigator.vibrate) navigator.vibrate(count > 2 ? [100, 60, 100, 60, 160] : [110, 60, 110]);
   } catch {
-    // Audio bloqueado en entorno sin gesto
+    // Audio bloqueado sin gesto previo
   }
 }
 
@@ -770,7 +906,6 @@ function resetSessionTimer() {
   if (el) el.textContent = '00:00';
 }
 
-// Floating rest timer
 let restRemaining = 0;
 let restRunning = false;
 let restInterval = null;
@@ -808,7 +943,6 @@ function stopRestTimer() {
   bar.setAttribute('aria-hidden', 'true');
 }
 
-// Isometric timers per slot
 const isoTimers = {};
 function toggleIsoTimer(slotId, defaultSec) {
   if (!isoTimers[slotId]) {
@@ -853,7 +987,7 @@ function resetIsoTimer(slotId, defaultSec) {
 }
 
 /* ============================================================================
-   4. LIVE PR CHECK & RENDER: ENTRENAR
+   5. RENDER: ENTRENAR (CON ESTADO VACÍO PARA USUARIOS NUEVOS SIN RUTINA)
    ============================================================================ */
 function checkLivePR(libId, weightStr, repsStr) {
   const w = parseFloat(String(weightStr).replace(',', '.')) || 0;
@@ -869,6 +1003,12 @@ function checkLivePR(libId, weightStr, repsStr) {
 function renderDayTabs() {
   const rut = getActiveRoutine();
   const wrap = document.getElementById('dayTabs');
+  if (!rut || currentView !== 'train') {
+    wrap.style.display = 'none';
+    wrap.innerHTML = '';
+    return;
+  }
+  wrap.style.display = 'flex';
   wrap.innerHTML = rut.days.map(d => {
     const active = d.id === state.currentDayId;
     return `
@@ -892,6 +1032,11 @@ function renderDayTabs() {
 function updateProgressBar() {
   const rut = getActiveRoutine();
   const day = getCurrentDay();
+  if (!rut || !day) {
+    document.getElementById('progressBadge').textContent = '0/0';
+    document.getElementById('progressFill').style.width = '0%';
+    return;
+  }
   let total = 0;
   let done = 0;
   day.slots.forEach(slot => {
@@ -904,9 +1049,74 @@ function updateProgressBar() {
   document.getElementById('progressFill').style.width = `${pct}%`;
 }
 
+function loadHybridPresetRoutine() {
+  const preset = createDefaultHybridRoutine();
+  preset.id = `rut_hibrida_${Date.now().toString(36)}`;
+  preset.isPreset = false;
+  state.routines.push(preset);
+  state.activeRoutineId = preset.id;
+  state.currentDayId = preset.days[0].id;
+  builderDayId = preset.days[0].id;
+  state.activeSetsByRoutine[preset.id] = buildActiveSetsForRoutine(preset);
+  saveState();
+  renderAllActiveViews();
+  showToast('Plantilla Híbrida 5 días cargada y activada');
+  syncManager.autoSyncOnSave();
+}
+
 function renderTrainView() {
   const rut = getActiveRoutine();
   const day = getCurrentDay();
+  const emptyWrap = document.getElementById('emptyRoutineView');
+  const activeWrap = document.getElementById('activeRoutineView');
+
+  if (!rut || !day) {
+    document.body.dataset.env = 'gym';
+    document.getElementById('envBadge').textContent = 'INICIO';
+    document.getElementById('sessionTitle').textContent = 'Sin rutina activa';
+    document.getElementById('workoutMetrics').style.display = 'none';
+    document.getElementById('progressTrack').style.display = 'none';
+    document.getElementById('dayTabs').style.display = 'none';
+    activeWrap.hidden = true;
+    emptyWrap.hidden = false;
+
+    const prof = getActiveProfile();
+    emptyWrap.innerHTML = `
+      <div class="empty-routine-card">
+        <div class="empty-routine-icon">${svgIcon('dumbbell', 26)}</div>
+        <h2 class="empty-routine-title">${prof ? `Hola ${escapeHTML(prof.name)}, armá tu rutina` : 'Armá tu primera rutina'}</h2>
+        <p class="empty-routine-desc">
+          Empezá diseñando tu semana desde cero con total libertad, generá una rutina aleatoria según tus días y músculos, o cargá la plantilla híbrida de 5 días.
+        </p>
+        <div class="empty-routine-actions">
+          <button type="button" class="btn-solid full-btn" id="emptyCreateBlankBtn">
+            ${svgIcon('plus', 16)}
+            <span>Armar semana desde cero</span>
+          </button>
+          <button type="button" class="btn-outline full-btn" id="emptyGenerateRandomBtn">
+            ${svgIcon('shuffle', 16)}
+            <span>Generar rutina aleatoria por parámetros</span>
+          </button>
+          <button type="button" class="btn-outline full-btn" id="emptyLoadPresetBtn">
+            ${svgIcon('calendar', 16)}
+            <span>Cargar plantilla Híbrida 5 días</span>
+          </button>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('emptyCreateBlankBtn')?.addEventListener('click', openBlankRoutineModal);
+    document.getElementById('emptyGenerateRandomBtn')?.addEventListener('click', openNewRoutineModal);
+    document.getElementById('emptyLoadPresetBtn')?.addEventListener('click', loadHybridPresetRoutine);
+    return;
+  }
+
+  emptyWrap.hidden = true;
+  activeWrap.hidden = false;
+  document.getElementById('workoutMetrics').style.display = 'flex';
+  document.getElementById('progressTrack').style.display = 'block';
+  renderDayTabs();
+
   document.body.dataset.env = day.env;
   document.getElementById('envBadge').textContent = day.env === 'casa' ? 'CASA' : 'GYM';
   document.getElementById('sessionTitle').textContent = day.title;
@@ -917,7 +1127,10 @@ function renderTrainView() {
       <strong>${escapeHTML(rut.name)}</strong>
       <span>${escapeHTML(day.shortDay)} · ${day.slots.length} ejercicios${lockedCount ? ` · ${lockedCount} anclados` : ''}</span>
     </div>
-    <button type="button" class="mini-action-btn accent-btn" id="quickRotateDayBtn">Rotar</button>
+    <button type="button" class="mini-action-btn accent-btn" id="quickRotateDayBtn">
+      ${svgIcon('shuffle', 14)}
+      <span>Rotar</span>
+    </button>
   `;
 
   document.getElementById('quickRotateDayBtn')?.addEventListener('click', () => {
@@ -926,7 +1139,7 @@ function renderTrainView() {
 
   const listEl = document.getElementById('exerciseList');
   if (day.slots.length === 0) {
-    listEl.innerHTML = `<div class="panel-card" style="text-align:center; color:var(--text-secondary);">Este día todavía no tiene ejercicios. Agregá uno o generá el día desde Rutinas.</div>`;
+    listEl.innerHTML = `<div class="panel-card" style="text-align:center; color:var(--text-secondary);">Este día todavía está vacío. Tocá "Agregar ejercicio a este día" o usá "Rotar" para llenarlo automáticamente.</div>`;
     updateProgressBar();
     return;
   }
@@ -964,7 +1177,7 @@ function renderTrainView() {
           <div class="set-num tabular">${idx + 1}</div>
           <div class="set-prev-wrap">
             <div class="set-prev tabular">${prevText}</div>
-            ${s.done && s.isPR ? `<span class="live-pr-badge">NUEVO PR</span>` : ''}
+            ${s.done && s.isPR ? `<span class="live-pr-badge">${svgIcon('trophy', 10)} NUEVO PR</span>` : ''}
           </div>
           <input type="text" inputmode="decimal" class="set-input tabular weight-input"
             aria-label="Peso serie ${idx + 1} de ${escapeAttr(ex.name)}"
@@ -975,7 +1188,7 @@ function renderTrainView() {
             placeholder="${repsPlaceholder}" value="${escapeAttr(s.reps)}"
             data-slot="${slot.slotId}" data-idx="${idx}" />
           <button type="button" class="check-btn" data-slot="${slot.slotId}" data-idx="${idx}" aria-label="Marcar serie ${idx + 1} como completada" aria-pressed="${s.done}">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>
+            ${svgIcon('check', 18)}
           </button>
         </div>
       `;
@@ -1018,9 +1231,10 @@ function renderTrainView() {
             <button type="button" class="lock-btn ${slot.locked ? 'locked' : ''}" data-lock-slot="${slot.slotId}"
               aria-label="${slot.locked ? 'Desanclar ejercicio' : 'Anclar ejercicio para que no rote'}"
               aria-pressed="${!!slot.locked}" title="${slot.locked ? 'Anclado (no rota)' : 'Anclar ejercicio'}">
-              ${slot.locked ? '🔒' : '🔓'}
+              ${svgIcon(slot.locked ? 'lock' : 'unlock', 16)}
             </button>
             <button type="button" class="edit-pill-btn open-picker-btn" data-slot="${slot.slotId}">
+              ${svgIcon('edit', 14)}
               <span>Editar</span>
             </button>
           </div>
@@ -1034,7 +1248,7 @@ function renderTrainView() {
 
         <button type="button" class="guide-toggle-btn ${isGuideOpen ? 'open' : ''}" data-slot="${slot.slotId}" aria-expanded="${isGuideOpen}">
           <span>Guía técnica y ${alts.length} alternativas</span>
-          <svg class="chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+          ${svgIcon('chevron-down', 16, 'chevron')}
         </button>
 
         <div class="guide-panel ${isGuideOpen ? 'open' : ''}">
@@ -1075,7 +1289,9 @@ function renderTrainView() {
               <button type="button" class="iso-btn" id="iso-btn-${slot.slotId}" data-iso-toggle="${slot.slotId}" data-iso-sec="${isoSec}">
                 ${isoState.running ? 'Pausar' : `Iniciar ${isoSec}s`}
               </button>
-              <button type="button" class="iso-btn secondary" data-iso-reset="${slot.slotId}" data-iso-sec="${isoSec}" aria-label="Reiniciar cronómetro">↺</button>
+              <button type="button" class="iso-btn secondary" data-iso-reset="${slot.slotId}" data-iso-sec="${isoSec}" aria-label="Reiniciar cronómetro">
+                ${svgIcon('rotate-ccw', 15)}
+              </button>
             </div>
           </div>
         ` : ''}
@@ -1090,8 +1306,8 @@ function renderTrainView() {
           </div>
           ${setsHTML}
           <div class="sets-footer">
-            <button type="button" class="mini-action-btn add-set-btn" data-slot="${slot.slotId}">+ Serie</button>
-            ${sets.length > 1 ? `<button type="button" class="mini-action-btn remove-set-btn" data-slot="${slot.slotId}">- Quitar serie</button>` : ''}
+            <button type="button" class="mini-action-btn add-set-btn" data-slot="${slot.slotId}">${svgIcon('plus', 13)} <span>Serie</span></button>
+            ${sets.length > 1 ? `<button type="button" class="mini-action-btn remove-set-btn" data-slot="${slot.slotId}">${svgIcon('minus', 13)} <span>Quitar serie</span></button>` : ''}
           </div>
         </div>
       </article>
@@ -1232,6 +1448,8 @@ function attachTrainListeners(routineId, day) {
 function finishWorkout() {
   const rut = getActiveRoutine();
   const day = getCurrentDay();
+  if (!rut || !day) return;
+
   let completedSets = 0;
   let totalVolume = 0;
   const recordedExercises = [];
@@ -1268,7 +1486,7 @@ function finishWorkout() {
   });
 
   if (completedSets === 0) {
-    showToast('Marcá al menos una serie (✓) para guardar la sesión');
+    showToast('Marcá al menos una serie completada para guardar la sesión');
     return;
   }
 
@@ -1321,10 +1539,11 @@ function finishWorkout() {
 }
 
 /* ============================================================================
-   5. RENDER: RUTINAS Y ROTACIÓN INTELIGENTE
+   6. RENDER: RUTINAS LIBRES (MANUAL + ALEATORIA + REORDENAR + AGREGAR DÍAS)
    ============================================================================ */
 function rotateCurrentRoutineDay(dayId, resetAll = false) {
   const rut = getActiveRoutine();
+  if (!rut) return;
   const day = rut.days.find(d => d.id === dayId);
   if (!day) return;
 
@@ -1332,7 +1551,6 @@ function rotateCurrentRoutineDay(dayId, resetAll = false) {
   const { slots, newlySelected } = rotateDaySlots(baseSlots, day, state.rotationHistory);
   day.slots = slots;
 
-  // Reconstruir sets activos preservando los de ejercicios anclados
   const existingDaySets = state.activeSetsByRoutine[rut.id]?.[day.id] || {};
   const nextDaySets = {};
   slots.forEach(s => {
@@ -1354,18 +1572,26 @@ function rotateCurrentRoutineDay(dayId, resetAll = false) {
   saveState();
   if (currentView === 'train') renderTrainView();
   if (currentView === 'routines') renderRoutinesView();
-  showToast(resetAll ? 'Día regenerado con orden fisiológico' : 'Ejercicios rotados (anclados preservados)');
+  showToast(resetAll ? 'Día randomizado con orden fisiológico' : 'Ejercicios rotados (anclados preservados)');
   syncManager.autoSyncOnSave();
 }
 
 function renderRoutinesView() {
   const activeRut = getActiveRoutine();
+  document.getElementById('routinesCountBadge').textContent = `${state.routines.length} ${state.routines.length === 1 ? 'rutina' : 'rutinas'}`;
+
+  const listWrap = document.getElementById('routinesList');
+  if (state.routines.length === 0) {
+    listWrap.innerHTML = `<div class="hm-detail-empty">Todavía no creaste ninguna rutina. Podés armar una semana desde cero, generar una aleatoria o cargar la plantilla de 5 días.</div>`;
+    document.getElementById('routineEditorCard').hidden = true;
+    return;
+  }
+
+  document.getElementById('routineEditorCard').hidden = false;
   if (!builderDayId || !activeRut.days.some(d => d.id === builderDayId)) {
     builderDayId = activeRut.days[0]?.id;
   }
 
-  // Lista de rutinas guardadas
-  const listWrap = document.getElementById('routinesList');
   listWrap.innerHTML = state.routines.map(r => {
     const isActive = r.id === activeRut.id;
     const gymCount = r.days.filter(d => d.env === 'gym').length;
@@ -1374,15 +1600,13 @@ function renderRoutinesView() {
       <div class="routine-list-item ${isActive ? 'active' : ''}">
         <div class="routine-item-info">
           <div class="routine-item-name">${escapeHTML(r.name)}</div>
-          <div class="routine-item-meta">${r.days.length} días · ${gymCount} Gym / ${casaCount} Casa${r.isPreset ? ' · Preset inicial' : ''}</div>
+          <div class="routine-item-meta">${r.days.length} ${r.days.length === 1 ? 'día' : 'días'} · ${gymCount} Gym / ${casaCount} Casa</div>
         </div>
         <div class="routine-item-actions">
           ${isActive
             ? `<span class="env-badge">ACTIVA</span>`
             : `<button type="button" class="mini-action-btn accent-btn" data-activate-rut="${r.id}">Usar</button>`}
-          ${!r.isPreset
-            ? `<button type="button" class="mini-action-btn danger-btn" data-delete-rut="${r.id}" aria-label="Eliminar rutina">✕</button>`
-            : ''}
+          <button type="button" class="mini-action-btn danger-btn" data-delete-rut="${r.id}" aria-label="Eliminar rutina ${escapeAttr(r.name)}">${svgIcon('trash', 14)}</button>
         </div>
       </div>
     `;
@@ -1393,8 +1617,8 @@ function renderRoutinesView() {
       const target = state.routines.find(r => r.id === btn.dataset.activateRut);
       if (!target) return;
       state.activeRoutineId = target.id;
-      state.currentDayId = target.days[0].id;
-      builderDayId = target.days[0].id;
+      state.currentDayId = target.days[0]?.id || null;
+      builderDayId = target.days[0]?.id || null;
       saveState();
       renderRoutinesView();
       showToast(`Rutina "${target.name}" activada`);
@@ -1406,7 +1630,7 @@ function renderRoutinesView() {
     btn.addEventListener('click', () => {
       const id = btn.dataset.deleteRut;
       const target = state.routines.find(r => r.id === id);
-      if (!target || target.isPreset) return;
+      if (!target) return;
       openModal({
         title: 'Eliminar rutina',
         desc: `¿Querés borrar "${target.name}"? Tu historial de sesiones no se verá afectado.`,
@@ -1419,10 +1643,10 @@ function renderRoutinesView() {
               state.routines = state.routines.filter(r => r.id !== id);
               delete state.activeSetsByRoutine[id];
               if (state.activeRoutineId === id) {
-                state.activeRoutineId = state.routines[0].id;
-                state.currentDayId = state.routines[0].days[0].id;
+                state.activeRoutineId = state.routines[0]?.id || null;
+                state.currentDayId = state.routines[0]?.days[0]?.id || null;
               }
-              builderDayId = getActiveRoutine().days[0].id;
+              builderDayId = getActiveRoutine()?.days[0]?.id || null;
               saveState();
               closeModal();
               renderRoutinesView();
@@ -1435,8 +1659,14 @@ function renderRoutinesView() {
     });
   });
 
-  // Editor de días de la rutina activa
-  document.getElementById('routineEditorTitle').textContent = `Editar: ${activeRut.name}`;
+  // Editor de rutina activa
+  document.getElementById('routineEditorTitle').textContent = 'Editor libre de la semana';
+  const rutNameInp = document.getElementById('activeRoutineNameInput');
+  rutNameInp.value = activeRut.name;
+
+  const addDayBtn = document.getElementById('builderAddDayBtn');
+  addDayBtn.disabled = activeRut.days.length >= 7;
+
   const dayTabsWrap = document.getElementById('builderDayTabs');
   dayTabsWrap.innerHTML = activeRut.days.map(d => `
     <button type="button" class="day-tab ${d.id === builderDayId ? 'active' : ''}" data-bday="${d.id}" data-env="${d.env}">
@@ -1459,98 +1689,189 @@ function renderRoutinesView() {
   const activeHomeEq = new Set(day.homeEquipment || DEFAULT_HOME_EQUIPMENT);
 
   cfgWrap.innerHTML = `
-    <div class="builder-block">
-      <label for="builderDayTitleInput" class="input-label">Nombre del día</label>
-      <input type="text" id="builderDayTitleInput" class="text-input" value="${escapeAttr(day.title)}" />
-    </div>
-
     <div class="builder-block builder-grid-2">
       <div>
-        <span class="input-label">Lugar</span>
+        <label for="builderShortDayInput" class="input-label">Etiqueta (ej: Lun)</label>
+        <input type="text" id="builderShortDayInput" class="text-input" maxlength="8" value="${escapeAttr(day.shortDay)}" />
+      </div>
+      <div>
+        <span class="input-label">Entorno</span>
         <div class="btn-row-2">
-          <button type="button" class="scope-btn ${day.env === 'gym' ? 'active' : ''}" data-set-env="gym">Gimnasio</button>
+          <button type="button" class="scope-btn ${day.env === 'gym' ? 'active' : ''}" data-set-env="gym">Gym</button>
           <button type="button" class="scope-btn ${day.env === 'casa' ? 'active' : ''}" data-set-env="casa">Casa</button>
         </div>
       </div>
-      <div>
-        <label for="builderDurationSelect" class="input-label">Duración / Ejercicios</label>
+    </div>
+
+    <div class="builder-block">
+      <div style="display:flex; align-items:flex-end; gap:8px;">
+        <div style="flex:1;">
+          <label for="builderDayTitleInput" class="input-label">Nombre del día</label>
+          <input type="text" id="builderDayTitleInput" class="text-input" value="${escapeAttr(day.title)}" />
+        </div>
+        ${activeRut.days.length > 1 ? `
+          <button type="button" class="mini-action-btn danger-btn" id="builderRemoveDayBtn" aria-label="Eliminar este día">
+            ${svgIcon('trash', 15)}
+          </button>
+        ` : ''}
+      </div>
+    </div>
+
+    <div class="builder-block" style="margin-bottom:0;">
+      <div class="section-heading" style="margin-bottom:8px;">
+        <h2>Ejercicios (${day.slots.length})</h2>
+        <button type="button" class="mini-action-btn accent-btn" id="builderAddExerciseBtn">
+          ${svgIcon('plus', 14)}
+          <span>Agregar</span>
+        </button>
+      </div>
+      <div id="builderSlotsList">
+        ${day.slots.length === 0
+          ? `<div class="hm-detail-empty">Sin ejercicios aún. Tocá "Agregar" para elegir de los 300 ejercicios o abrí el generador automático abajo.</div>`
+          : day.slots.map((slot, idx) => {
+              const ex = getExerciseById(slot.libId) || EXERCISES[0];
+              const mod = MODALITY_META[ex.modality] || MODALITY_META.standard;
+              return `
+                <div class="builder-slot-row ${slot.locked ? 'locked' : ''}">
+                  <div class="builder-slot-info">
+                    <div class="builder-slot-name">${idx + 1}. ${escapeHTML(ex.name)}</div>
+                    <div class="builder-slot-meta">
+                      <span>${escapeHTML(MUSCLE_LABELS[ex.primary])}</span>
+                      <span>· ${slot.setsCount}x ${escapeHTML(slot.target)}</span>
+                      ${ex.modality !== 'standard' ? `<span class="modality-badge mod-${ex.modality}">${escapeHTML(mod.short)}</span>` : ''}
+                    </div>
+                  </div>
+                  <div class="slot-controls-group">
+                    <button type="button" class="icon-sq-btn" data-move-up="${idx}" ${idx === 0 ? 'disabled' : ''} aria-label="Subir ejercicio">${svgIcon('chevron-up', 14)}</button>
+                    <button type="button" class="icon-sq-btn" data-move-down="${idx}" ${idx === day.slots.length - 1 ? 'disabled' : ''} aria-label="Bajar ejercicio">${svgIcon('chevron-down', 14)}</button>
+                    <button type="button" class="icon-sq-btn ${slot.locked ? 'locked' : ''}" data-block-slot="${slot.slotId}" aria-label="${slot.locked ? 'Desanclar' : 'Anclar'} ejercicio">${svgIcon(slot.locked ? 'lock' : 'unlock', 14)}</button>
+                    <button type="button" class="icon-sq-btn" data-edit-slot="${slot.slotId}" aria-label="Editar ejercicio">${svgIcon('edit', 14)}</button>
+                    <button type="button" class="icon-sq-btn danger" data-del-slot="${slot.slotId}" aria-label="Quitar ejercicio">${svgIcon('trash', 14)}</button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+      </div>
+    </div>
+
+    <details class="generator-details">
+      <summary class="generator-summary">
+        <span>Generador automático y rotación de este día</span>
+        ${svgIcon('shuffle', 15)}
+      </summary>
+      <div class="builder-block mt-8">
+        <label for="builderDurationSelect" class="input-label">Duración estimada / Cantidad de ejercicios</label>
         <select id="builderDurationSelect" class="select-input compact-select">
           ${[30, 45, 60, 75].map(min => `
             <option value="${min}" ${(day.durationMin || 60) === min ? 'selected' : ''}>${min} min (${DURATION_TO_COUNT[min]} ej.)</option>
           `).join('')}
         </select>
       </div>
-    </div>
 
-    ${day.env === 'casa' ? `
+      ${day.env === 'casa' ? `
+        <div class="builder-block">
+          <span class="input-label">Equipamiento disponible en casa</span>
+          <div class="chips-wrap">
+            ${homeEqKeys.map(eq => `
+              <button type="button" class="filter-chip ${activeHomeEq.has(eq) ? 'active' : ''}" data-home-eq="${eq}">${EQUIPMENT_LABELS[eq]}</button>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+
       <div class="builder-block">
-        <span class="input-label">Equipamiento disponible en casa</span>
-        <div class="chips-wrap" id="builderHomeEqChips">
-          ${homeEqKeys.map(eq => `
-            <button type="button" class="filter-chip ${activeHomeEq.has(eq) ? 'active' : ''}" data-home-eq="${eq}">${EQUIPMENT_LABELS[eq]}</button>
+        <span class="input-label">Músculos objetivo</span>
+        <div class="chips-wrap">
+          ${MUSCLE_GROUPS.map(m => `
+            <button type="button" class="filter-chip ${(day.muscles || []).includes(m.id) ? 'active' : ''}" data-bmuscle="${m.id}">${m.label}</button>
           `).join('')}
         </div>
       </div>
-    ` : ''}
 
-    <div class="builder-block">
-      <span class="input-label">Grupos musculares del día</span>
-      <div class="chips-wrap" id="builderMuscleChips">
-        ${MUSCLE_GROUPS.map(m => `
-          <button type="button" class="filter-chip ${(day.muscles || []).includes(m.id) ? 'active' : ''}" data-bmuscle="${m.id}">${m.label}</button>
-        `).join('')}
+      <div class="builder-block">
+        <span class="input-label">Estilo</span>
+        <div class="chips-wrap">
+          ${ROUTINE_STYLES.map(st => `
+            <button type="button" class="filter-chip ${(day.style || 'clasico') === st.id ? 'active' : ''}" data-bstyle="${st.id}">${st.label}</button>
+          `).join('')}
+        </div>
       </div>
-    </div>
 
-    <div class="builder-block">
-      <span class="input-label">Estilo de programación</span>
-      <div class="chips-wrap" id="builderStyleChips">
-        ${ROUTINE_STYLES.map(st => `
-          <button type="button" class="filter-chip ${(day.style || 'clasico') === st.id ? 'active' : ''}" data-bstyle="${st.id}">${st.label}</button>
-        `).join('')}
+      <div class="btn-row-2">
+        <button type="button" class="btn-solid" id="builderRotateBtn">Rotar desbloqueados</button>
+        <button type="button" class="btn-outline" id="builderRegenAllBtn">Randomizar todo</button>
       </div>
-    </div>
-
-    <div class="btn-row-2 builder-block">
-      <button type="button" class="btn-solid" id="builderRotateBtn">Rotar ejercicios</button>
-      <button type="button" class="btn-outline" id="builderRegenAllBtn">Regenerar todo</button>
-    </div>
-
-    <div class="builder-block" style="margin-bottom:0;">
-      <div class="section-heading" style="margin-bottom:8px;">
-        <h2>Ejercicios del día (${day.slots.length})</h2>
-        <span class="heading-sub">🔒 Anclar básicos</span>
-      </div>
-      <div id="builderSlotsList">
-        ${day.slots.map((slot, idx) => {
-          const ex = getExerciseById(slot.libId) || EXERCISES[0];
-          const mod = MODALITY_META[ex.modality] || MODALITY_META.standard;
-          return `
-            <div class="builder-slot-row ${slot.locked ? 'locked' : ''}">
-              <div class="builder-slot-info">
-                <div class="builder-slot-name">${idx + 1}. ${escapeHTML(ex.name)}</div>
-                <div class="builder-slot-meta">
-                  <span>${escapeHTML(MUSCLE_LABELS[ex.primary])}</span>
-                  <span>· ${escapeHTML(ex.tier)}</span>
-                  ${ex.modality !== 'standard' ? `<span class="modality-badge mod-${ex.modality}">${escapeHTML(mod.short)}</span>` : ''}
-                </div>
-              </div>
-              <button type="button" class="lock-btn ${slot.locked ? 'locked' : ''}" data-block-slot="${slot.slotId}"
-                aria-label="${slot.locked ? 'Desanclar' : 'Anclar'} ${escapeAttr(ex.name)}" aria-pressed="${!!slot.locked}">
-                ${slot.locked ? '🔒' : '🔓'}
-              </button>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    </div>
+    </details>
   `;
 
-  // Listeners del editor de día
+  document.getElementById('builderShortDayInput').addEventListener('change', e => {
+    day.shortDay = e.target.value.trim() || day.shortDay;
+    saveState();
+    renderRoutinesView();
+    syncManager.autoSyncOnSave();
+  });
+
   document.getElementById('builderDayTitleInput').addEventListener('change', e => {
     day.title = e.target.value.trim() || day.title;
     saveState();
     syncManager.autoSyncOnSave();
+  });
+
+  document.getElementById('builderRemoveDayBtn')?.addEventListener('click', () => {
+    if (activeRut.days.length <= 1) return;
+    activeRut.days = activeRut.days.filter(d => d.id !== day.id);
+    if (state.activeSetsByRoutine[activeRut.id]) delete state.activeSetsByRoutine[activeRut.id][day.id];
+    if (state.currentDayId === day.id) state.currentDayId = activeRut.days[0].id;
+    builderDayId = activeRut.days[0].id;
+    saveState();
+    renderRoutinesView();
+    showToast('Día eliminado de la rutina');
+    syncManager.autoSyncOnSave();
+  });
+
+  document.getElementById('builderAddExerciseBtn').addEventListener('click', () => {
+    openExercisePicker(day.id, null);
+  });
+
+  cfgWrap.querySelectorAll('[data-move-up]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = parseInt(btn.dataset.moveUp, 10);
+      if (idx > 0) {
+        [day.slots[idx - 1], day.slots[idx]] = [day.slots[idx], day.slots[idx - 1]];
+        saveState();
+        renderRoutinesView();
+        syncManager.autoSyncOnSave();
+      }
+    });
+  });
+
+  cfgWrap.querySelectorAll('[data-move-down]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = parseInt(btn.dataset.moveDown, 10);
+      if (idx < day.slots.length - 1) {
+        [day.slots[idx + 1], day.slots[idx]] = [day.slots[idx], day.slots[idx + 1]];
+        saveState();
+        renderRoutinesView();
+        syncManager.autoSyncOnSave();
+      }
+    });
+  });
+
+  cfgWrap.querySelectorAll('[data-edit-slot]').forEach(btn => {
+    btn.addEventListener('click', () => openExercisePicker(day.id, btn.dataset.editSlot, 'fixed'));
+  });
+
+  cfgWrap.querySelectorAll('[data-del-slot]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const sid = btn.dataset.delSlot;
+      day.slots = day.slots.filter(s => s.slotId !== sid);
+      if (state.activeSetsByRoutine[activeRut.id]?.[day.id]) {
+        delete state.activeSetsByRoutine[activeRut.id][day.id][sid];
+      }
+      saveState();
+      renderRoutinesView();
+      syncManager.autoSyncOnSave();
+    });
   });
 
   cfgWrap.querySelectorAll('[data-set-env]').forEach(btn => {
@@ -1618,24 +1939,95 @@ function renderRoutinesView() {
 }
 
 /* ============================================================================
-   6. MODAL CREAR NUEVA RUTINA A MEDIDA (1 A 7 DÍAS)
+   7. MODALES DE CREACIÓN: SEMANA DESDE CERO + GENERADOR ALEATORIO
    ============================================================================ */
+let blankRoutineDraft = null;
+
+function openBlankRoutineModal() {
+  blankRoutineDraft = {
+    name: 'Mi Semana Personalizada',
+    selectedIndices: [0, 2, 4], // Lun, Mié, Vie por defecto
+    dayMeta: WEEKDAY_LABELS.map((lbl, idx) => ({
+      shortDay: lbl,
+      title: `Día ${idx + 1}`,
+      env: 'gym'
+    }))
+  };
+  document.getElementById('blankRoutineNameInput').value = blankRoutineDraft.name;
+  renderBlankRoutineModalBody();
+  document.getElementById('blankRoutineBackdrop').hidden = false;
+}
+
+function closeBlankRoutineModal() {
+  document.getElementById('blankRoutineBackdrop').hidden = true;
+}
+
+function renderBlankRoutineModalBody() {
+  const picker = document.getElementById('blankWeekDaysPicker');
+  picker.innerHTML = WEEKDAY_LABELS.map((lbl, idx) => {
+    const active = blankRoutineDraft.selectedIndices.includes(idx);
+    return `<button type="button" class="day-count-btn ${active ? 'active' : ''}" data-widx="${idx}">${lbl}</button>`;
+  }).join('');
+
+  picker.querySelectorAll('[data-widx]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = parseInt(btn.dataset.widx, 10);
+      const set = new Set(blankRoutineDraft.selectedIndices);
+      if (set.has(idx) && set.size > 1) set.delete(idx);
+      else set.add(idx);
+      blankRoutineDraft.selectedIndices = [...set].sort((a, b) => a - b);
+      renderBlankRoutineModalBody();
+    });
+  });
+
+  const list = document.getElementById('blankSelectedDaysConfig');
+  list.innerHTML = blankRoutineDraft.selectedIndices.map(idx => {
+    const meta = blankRoutineDraft.dayMeta[idx];
+    return `
+      <div class="new-day-card">
+        <div class="new-day-card-head">
+          <span>${meta.shortDay}</span>
+          <div class="segmented-toggle">
+            <button type="button" class="seg-btn ${meta.env === 'gym' ? 'active' : ''}" data-bd-env="${idx}:gym">Gym</button>
+            <button type="button" class="seg-btn ${meta.env === 'casa' ? 'active' : ''}" data-bd-env="${idx}:casa">Casa</button>
+          </div>
+        </div>
+        <input type="text" class="text-input" data-bd-title="${idx}" value="${escapeAttr(meta.title)}" placeholder="Ej: Pecho y Tríceps" />
+      </div>
+    `;
+  }).join('');
+
+  list.querySelectorAll('[data-bd-env]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const [iStr, env] = btn.dataset.bdEnv.split(':');
+      blankRoutineDraft.dayMeta[parseInt(iStr, 10)].env = env;
+      renderBlankRoutineModalBody();
+    });
+  });
+
+  list.querySelectorAll('[data-bd-title]').forEach(inp => {
+    inp.addEventListener('input', e => {
+      blankRoutineDraft.dayMeta[parseInt(inp.dataset.bdTitle, 10)].title = e.target.value;
+    });
+  });
+}
+
 let newRoutineDraft = null;
 
 function createDraftDay(idx) {
   const presets = [
-    { shortDay: 'D1', title: 'Torso Empuje y Tracción', env: 'gym', muscles: ['pecho', 'espalda', 'hombros'], durationMin: 60, style: 'clasico' },
-    { shortDay: 'D2', title: 'Piernas Completo', env: 'gym', muscles: ['cuadriceps', 'isquios', 'gluteos', 'gemelos'], durationMin: 60, style: 'clasico' },
-    { shortDay: 'D3', title: 'Core y Brazos en Casa', env: 'casa', muscles: ['biceps', 'triceps', 'core'], durationMin: 45, style: 'variado' },
-    { shortDay: 'D4', title: 'Torso Hipertrofia', env: 'gym', muscles: ['pecho', 'espalda', 'biceps', 'triceps'], durationMin: 60, style: 'variado' },
-    { shortDay: 'D5', title: 'Posterior y Hombros', env: 'gym', muscles: ['isquios', 'gluteos', 'hombros', 'core'], durationMin: 60, style: 'clasico' },
-    { shortDay: 'D6', title: 'Metabólico en Casa', env: 'casa', muscles: ['pecho', 'core', 'fullbody'], durationMin: 30, style: 'metabolico' },
-    { shortDay: 'D7', title: 'Brazos y Antebrazos', env: 'casa', muscles: ['biceps', 'triceps', 'antebrazos', 'core'], durationMin: 45, style: 'variado' }
+    { shortDay: 'Lun', title: 'Torso Empuje y Tracción', env: 'gym', muscles: ['pecho', 'espalda', 'hombros'], durationMin: 60, style: 'clasico' },
+    { shortDay: 'Mar', title: 'Piernas Completo', env: 'gym', muscles: ['cuadriceps', 'isquios', 'gluteos', 'gemelos'], durationMin: 60, style: 'clasico' },
+    { shortDay: 'Mié', title: 'Core y Brazos', env: 'casa', muscles: ['biceps', 'triceps', 'core'], durationMin: 45, style: 'variado' },
+    { shortDay: 'Jue', title: 'Torso Hipertrofia', env: 'gym', muscles: ['pecho', 'espalda', 'biceps', 'triceps'], durationMin: 60, style: 'variado' },
+    { shortDay: 'Vie', title: 'Posterior y Hombros', env: 'gym', muscles: ['isquios', 'gluteos', 'hombros', 'core'], durationMin: 60, style: 'clasico' },
+    { shortDay: 'Sáb', title: 'Metabólico', env: 'casa', muscles: ['pecho', 'core', 'fullbody'], durationMin: 30, style: 'metabolico' },
+    { shortDay: 'Dom', title: 'Brazos y Antebrazos', env: 'casa', muscles: ['biceps', 'triceps', 'antebrazos', 'core'], durationMin: 45, style: 'variado' }
   ];
   const base = presets[idx % presets.length];
   return {
     id: `d${idx + 1}`,
-    shortDay: `D${idx + 1}`,
+    shortDay: base.shortDay,
     title: base.title,
     env: base.env,
     muscles: [...base.muscles],
@@ -1648,7 +2040,7 @@ function createDraftDay(idx) {
 
 function openNewRoutineModal() {
   newRoutineDraft = {
-    name: 'Mi Rutina Personalizada',
+    name: 'Rutina Aleatoria',
     daysCount: 4,
     days: [0, 1, 2, 3].map(createDraftDay)
   };
@@ -1683,7 +2075,7 @@ function renderNewRoutineModalBody() {
   editor.innerHTML = newRoutineDraft.days.map((d, idx) => `
     <div class="new-day-card">
       <div class="new-day-card-head">
-        <span>Día ${idx + 1}</span>
+        <span>Día ${idx + 1} (${d.shortDay})</span>
         <div class="segmented-toggle">
           <button type="button" class="seg-btn ${d.env === 'gym' ? 'active' : ''}" data-nd-env="${idx}:gym">Gym</button>
           <button type="button" class="seg-btn ${d.env === 'casa' ? 'active' : ''}" data-nd-env="${idx}:casa">Casa</button>
@@ -1749,14 +2141,18 @@ function renderNewRoutineModalBody() {
 }
 
 /* ============================================================================
-   7. RENDER: PROGRESO, ANALÍTICAS, HEATMAP, PESO E HISTORIAL
+   8. RENDER: PROGRESO (ANALÍTICAS + PRs + HISTORIAL)
    ============================================================================ */
 function renderProgressView() {
   document.getElementById('historyTabCount').textContent = String(state.history.length);
 
   const isAnalytics = progressUI.subTab === 'analytics';
+  const isPrs = progressUI.subTab === 'prs';
+  const isHistory = progressUI.subTab === 'history';
+
   document.getElementById('progressAnalyticsPane').hidden = !isAnalytics;
-  document.getElementById('progressHistoryPane').hidden = isAnalytics;
+  document.getElementById('progressPrsPane').hidden = !isPrs;
+  document.getElementById('progressHistoryPane').hidden = !isHistory;
 
   document.querySelectorAll('[data-progress-tab]').forEach(btn => {
     const active = btn.dataset.progressTab === progressUI.subTab;
@@ -1764,17 +2160,19 @@ function renderProgressView() {
     btn.setAttribute('aria-selected', String(active));
   });
 
-  if (!isAnalytics) {
+  if (isPrs) {
+    renderPRsPane();
+    return;
+  }
+  if (isHistory) {
     renderHistoryPane();
     return;
   }
 
-  // Range chips state
   document.querySelectorAll('#analyticsRangeRow .filter-chip').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.range === progressUI.range);
   });
 
-  // 1. Body Heatmap + Muscle Metrics
   const { stats, staleMuscles } = computeMuscleMetrics(state.history, progressUI.range);
   const hmWrap = document.getElementById('heatmapContainer');
   hmWrap.innerHTML = renderHeatmapPanelHTML({
@@ -1799,7 +2197,6 @@ function renderProgressView() {
     });
   });
 
-  // 2. Consistencia / Calendario
   const cons = computeConsistency(state.history);
   document.getElementById('consistencyBadge').textContent = `${cons.totalSessions} totales`;
   document.getElementById('consistencyStats').innerHTML = `
@@ -1824,11 +2221,9 @@ function renderProgressView() {
     </div>
   `).join('');
 
-  // 3. Volumen semanal
   const weeks = computeWeeklyVolume(state.history, progressUI.range);
   document.getElementById('weeklyVolumeChart').innerHTML = renderWeeklyVolumeChartSVG(weeks, progressUI.volumeMode);
 
-  // 4. Evolución de fuerza
   const tracked = getTrackedExercises(state.history);
   const sel = document.getElementById('strengthExerciseSelect');
   if (tracked.length === 0) {
@@ -1849,40 +2244,43 @@ function renderProgressView() {
     document.getElementById('strengthChart').innerHTML = renderStrengthChartSVG(pts);
   }
 
-  // 5. Tendencia de Peso Corporal
   renderWeightSection();
-
-  // 6. Distribución por grupo muscular
   document.getElementById('muscleDistContainer').innerHTML = renderMuscleDistributionHTML(stats);
 }
 
 function renderWeightSection() {
   const { all, ranged } = computeWeightSeries(state.weights, progressUI.range);
-  const first = all[0]?.kg ?? 87.0;
-  const latest = all[all.length - 1]?.kg ?? 87.0;
-  const avg7 = all[all.length - 1]?.movingAvg ?? latest;
-  const diff = Math.round((latest - first) * 10) / 10;
+  const hasWeight = all.length > 0;
+  const first = hasWeight ? all[0].kg : null;
+  const latest = hasWeight ? all[all.length - 1].kg : null;
+  const avg7 = hasWeight ? all[all.length - 1].movingAvg : null;
+  const diff = hasWeight ? Math.round((latest - first) * 10) / 10 : 0;
   const diffSign = diff > 0 ? `+${diff}` : `${diff}`;
   const diffColor = diff < 0 ? '#6EE7B7' : (diff > 0 ? '#FCD34D' : 'var(--text-secondary)');
 
   document.getElementById('weightStats').innerHTML = `
     <div class="stat-tile">
       <div class="stat-tile-label">Actual</div>
-      <div class="stat-tile-val tabular">${latest.toFixed(1)} kg</div>
+      <div class="stat-tile-val tabular">${hasWeight ? `${latest.toFixed(1)} kg` : '-'}</div>
     </div>
     <div class="stat-tile">
       <div class="stat-tile-label">Prom. 7d</div>
-      <div class="stat-tile-val tabular" style="color:#6EE7B7;">${avg7.toFixed(1)} kg</div>
+      <div class="stat-tile-val tabular" style="color:#6EE7B7;">${hasWeight ? `${avg7.toFixed(1)} kg` : '-'}</div>
     </div>
     <div class="stat-tile">
       <div class="stat-tile-label">Cambio</div>
-      <div class="stat-tile-val tabular" style="color:${diffColor};">${diffSign} kg</div>
+      <div class="stat-tile-val tabular" style="color:${diffColor};">${hasWeight ? `${diffSign} kg` : '-'}</div>
     </div>
   `;
 
-  document.getElementById('weightChartWrap').innerHTML = renderWeightChartSVG(ranged);
+  document.getElementById('weightChartWrap').innerHTML = renderWeightChartSVG(hasWeight ? ranged : []);
 
   const listEl = document.getElementById('weightList');
+  if (!hasWeight) {
+    listEl.innerHTML = `<div class="muted-text" style="padding:8px 0;">Aún no registraste peso corporal.</div>`;
+    return;
+  }
+
   listEl.innerHTML = [...all].reverse().map((item, revIdx) => {
     const origIdx = all.length - 1 - revIdx;
     return `
@@ -1892,7 +2290,7 @@ function renderWeightSection() {
           <span style="font-size:12px; color:var(--text-secondary); margin-left:8px;">${escapeHTML(item.date)}</span>
           ${item.note ? `<div style="font-size:11.5px; color:var(--text-muted); margin-top:2px;">${escapeHTML(item.note)}</div>` : ''}
         </div>
-        ${all.length > 1 ? `<button type="button" class="mini-action-btn del-weight-btn" data-widx="${origIdx}">Eliminar</button>` : ''}
+        <button type="button" class="mini-action-btn del-weight-btn" data-widx="${origIdx}">Eliminar</button>
       </div>
     `;
   }).join('');
@@ -1909,6 +2307,81 @@ function renderWeightSection() {
       syncManager.autoSyncOnSave();
     });
   });
+}
+
+const FEATURED_BASICS = [
+  { label: 'Press Inclinado', ids: ['press_inclinado_mancuernas', 'press_inclinado_maquina', 'press_inclinado_barra'] },
+  { label: 'Sentadilla', ids: ['sentadilla_barra', 'prensa_piernas_45', 'sentadilla_hack_maquina'] },
+  { label: 'Peso Muerto Rumano', ids: ['peso_muerto_rumano_barra', 'peso_muerto_rumano_mancuernas'] },
+  { label: 'Jalón al Pecho', ids: ['jalon_pecho_ancho', 'jalon_agarre_neutro', 'dominadas_pronas'] },
+  { label: 'Press Militar', ids: ['press_militar_mancuernas', 'press_militar_barra_pie', 'press_hombros_maquina'] },
+  { label: 'Curl Bíceps', ids: ['curl_alterno_mancuernas', 'curl_barra_z', 'curl_polea_baja_barra'] }
+];
+
+function renderPRsPane() {
+  const allPRs = computeAllPRs(state.history);
+
+  document.getElementById('featuredPrGrid').innerHTML = FEATURED_BASICS.map(f => {
+    const best = allPRs.filter(p => f.ids.includes(p.libId)).sort((a, b) => b.est1RM - a.est1RM)[0];
+    return `
+      <div class="featured-pr-box ${best ? 'has-data' : ''}">
+        <div class="featured-pr-name">${escapeHTML(f.label)}</div>
+        <div class="featured-pr-main tabular">${best ? `${best.bestWeight} kg x ${best.bestWeightReps}` : '-'}</div>
+        <div class="featured-pr-sub tabular">${best ? `1RM est: ${best.est1RM} kg` : 'Sin registro'}</div>
+      </div>
+    `;
+  }).join('');
+
+  const filterNames = ['Todos', ...MUSCLE_GROUPS.map(m => m.label)];
+  const chipsWrap = document.getElementById('prFilterChips');
+  chipsWrap.innerHTML = filterNames.map(m => `
+    <button type="button" class="filter-chip gold ${prFilterMuscle === m ? 'active' : ''}" data-m="${escapeAttr(m)}">${escapeHTML(m)}</button>
+  `).join('');
+  chipsWrap.querySelectorAll('.filter-chip').forEach(b => {
+    b.addEventListener('click', () => {
+      prFilterMuscle = b.dataset.m;
+      renderPRsPane();
+    });
+  });
+
+  const q = normalizeStr(prSearchQuery);
+  const filtered = allPRs.filter(p => {
+    if (prFilterMuscle !== 'Todos' && p.muscle !== prFilterMuscle) return false;
+    if (q && !normalizeStr(`${p.name} ${p.muscle}`).includes(q)) return false;
+    return true;
+  });
+
+  const container = document.getElementById('prListContainer');
+  if (filtered.length === 0) {
+    container.innerHTML = `<div class="panel-card" style="text-align:center; color:var(--text-secondary); font-size:13px;">${allPRs.length === 0 ? 'Completá y guardá tu primera sesión con cargas para ver tus récords personales acá.' : 'No hay PRs que coincidan con el filtro.'}</div>`;
+    return;
+  }
+
+  container.innerHTML = filtered.map(p => `
+    <div class="pr-detail-card">
+      <div class="pr-detail-top">
+        <div>
+          <div style="font-size:14.5px; font-weight:700; color:var(--text-primary);">${escapeHTML(p.name)}</div>
+          <div style="font-size:11.5px; color:var(--text-secondary); margin-top:2px;">${escapeHTML(p.muscle)} · Récord: ${escapeHTML(p.date)}</div>
+        </div>
+        <span class="muscle-tag" style="color:#FCD34D; background:var(--gold-soft); display:inline-flex; align-items:center; gap:4px;">${svgIcon('trophy', 12)} PR</span>
+      </div>
+      <div class="pr-detail-stats">
+        <div class="pr-mini-stat">
+          <div class="pr-mini-label">Mejor Peso</div>
+          <div class="pr-mini-val gold tabular">${p.bestWeight}x${p.bestWeightReps}</div>
+        </div>
+        <div class="pr-mini-stat">
+          <div class="pr-mini-label">1RM Est.</div>
+          <div class="pr-mini-val tabular">${p.est1RM} kg</div>
+        </div>
+        <div class="pr-mini-stat">
+          <div class="pr-mini-label">Vol. Serie</div>
+          <div class="pr-mini-val tabular">${p.bestSetVol} kg</div>
+        </div>
+      </div>
+    </div>
+  `).join('');
 }
 
 function renderHistoryPane() {
@@ -1987,85 +2460,241 @@ function renderHistoryPane() {
 }
 
 /* ============================================================================
-   8. RENDER: PRs VIEW
+   9. RENDER: AMIGOS Y COMPARACIÓN CARA A CARA
    ============================================================================ */
-const FEATURED_BASICS = [
-  { label: 'Press Inclinado', ids: ['press_inclinado_mancuernas', 'press_inclinado_maquina', 'press_inclinado_barra'] },
-  { label: 'Sentadilla', ids: ['sentadilla_barra', 'prensa_piernas_45', 'sentadilla_hack_maquina'] },
-  { label: 'Peso Muerto Rumano', ids: ['peso_muerto_rumano_barra', 'peso_muerto_rumano_mancuernas'] },
-  { label: 'Jalón al Pecho', ids: ['jalon_pecho_ancho', 'jalon_agarre_neutro', 'dominadas_pronas'] },
-  { label: 'Press Militar', ids: ['press_militar_mancuernas', 'press_militar_barra_pie', 'press_hombros_maquina'] },
-  { label: 'Curl Bíceps', ids: ['curl_alterno_mancuernas', 'curl_barra_z', 'curl_polea_baja_barra'] }
-];
+function renderFriendsView() {
+  const meMeta = getActiveProfile();
+  if (!meMeta) return;
 
-function renderPRsView() {
-  const allPRs = computeAllPRs(state.history);
+  const friendIds = (state.friends || []).filter(id => id !== meMeta.id);
+  const friendProfiles = friendIds
+    .map(id => profiles.find(p => p.id === id))
+    .filter(Boolean);
 
-  document.getElementById('featuredPrGrid').innerHTML = FEATURED_BASICS.map(f => {
-    const best = allPRs.filter(p => f.ids.includes(p.libId)).sort((a, b) => b.est1RM - a.est1RM)[0];
+  document.getElementById('friendsCountBadge').textContent = `${friendProfiles.length} ${friendProfiles.length === 1 ? 'amigo' : 'amigos'}`;
+
+  // Otros perfiles ya sincronizados en la planilla para agregar en 1 toque
+  const discoverable = profiles.filter(p => p.id !== meMeta.id && !friendIds.includes(p.id));
+  const discWrap = document.getElementById('discoverProfilesWrap');
+  const discList = document.getElementById('discoverProfilesList');
+  if (discoverable.length > 0) {
+    discWrap.hidden = false;
+    discList.innerHTML = discoverable.map(p => `
+      <button type="button" class="filter-chip" data-quick-add-friend="${escapeAttr(p.id)}">
+        ${svgIcon('user-plus', 13)} <span style="margin-left:5px;">${escapeHTML(p.name)}</span>
+      </button>
+    `).join('');
+    discList.querySelectorAll('[data-quick-add-friend]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        connectFriendsBidirectional(meMeta.id, btn.dataset.quickAddFriend);
+        friendsUI.selectedFriendId = btn.dataset.quickAddFriend;
+        renderFriendsView();
+      });
+    });
+  } else {
+    discWrap.hidden = true;
+  }
+
+  // Ranking del grupo (Vos + tus amigos)
+  const groupSummaries = [
+    { meta: meMeta, summary: computeProfileSummary(meMeta, state, friendsUI.range), isMe: true },
+    ...friendProfiles.map(fp => ({
+      meta: fp,
+      summary: computeProfileSummary(fp, loadProfileState(fp.id), friendsUI.range),
+      isMe: false
+    }))
+  ].sort((a, b) => {
+    if (b.summary.gymDays !== a.summary.gymDays) return b.summary.gymDays - a.summary.gymDays;
+    if (b.summary.totalSets !== a.summary.totalSets) return b.summary.totalSets - a.summary.totalSets;
+    return b.summary.totalVolume - a.summary.totalVolume;
+  });
+
+  const lbWrap = document.getElementById('friendsLeaderboard');
+  lbWrap.innerHTML = groupSummaries.map((item, idx) => {
+    const s = item.summary;
+    const mostText = s.mostTrained ? `${s.mostTrained.label} (${s.mostTrained.effectiveSets}s)` : 'Sin datos';
+    const leastText = s.leastTrained ? `${s.leastTrained.label} (${s.leastTrained.effectiveSets}s)` : 'Sin datos';
     return `
-      <div class="featured-pr-box ${best ? 'has-data' : ''}">
-        <div class="featured-pr-name">${escapeHTML(f.label)}</div>
-        <div class="featured-pr-main tabular">${best ? `${best.bestWeight} kg x ${best.bestWeightReps}` : '-'}</div>
-        <div class="featured-pr-sub tabular">${best ? `1RM est: ${best.est1RM} kg` : 'Sin registro'}</div>
+      <div class="friend-rank-row ${item.isMe ? 'is-me' : ''}">
+        <div class="friend-rank-top">
+          <div class="friend-rank-left">
+            <span class="rank-num ${idx === 0 && s.gymDays > 0 ? 'top-1' : ''}">#${idx + 1}</span>
+            <span class="friend-rank-name">${escapeHTML(s.name)}${item.isMe ? ' (Vos)' : ''}</span>
+          </div>
+          ${!item.isMe
+            ? `<button type="button" class="mini-action-btn" data-select-compare="${escapeAttr(s.id)}">Comparar</button>`
+            : `<span class="heading-sub tabular">${s.prs.length} PRs</span>`}
+        </div>
+        <div class="friend-rank-stats">
+          <div class="friend-mini-box">
+            <div class="friend-mini-label">Días</div>
+            <div class="friend-mini-val tabular">${s.gymDays}</div>
+          </div>
+          <div class="friend-mini-box">
+            <div class="friend-mini-label">Racha</div>
+            <div class="friend-mini-val tabular">${s.weekStreak}s</div>
+          </div>
+          <div class="friend-mini-box">
+            <div class="friend-mini-label">Series</div>
+            <div class="friend-mini-val tabular">${s.totalSets}</div>
+          </div>
+          <div class="friend-mini-box">
+            <div class="friend-mini-label">Volumen</div>
+            <div class="friend-mini-val tabular">${s.totalVolume >= 1000 ? `${(s.totalVolume / 1000).toFixed(1)}t` : `${s.totalVolume}kg`}</div>
+          </div>
+        </div>
+        <div class="friend-focus-tags">
+          <span class="focus-pill strong">Más entrena: ${escapeHTML(mostText)}</span>
+          <span class="focus-pill weak">Menos entrena: ${escapeHTML(leastText)}</span>
+        </div>
       </div>
     `;
   }).join('');
 
-  const filterNames = ['Todos', ...MUSCLE_GROUPS.map(m => m.label)];
-  const chipsWrap = document.getElementById('prFilterChips');
-  chipsWrap.innerHTML = filterNames.map(m => `
-    <button type="button" class="filter-chip gold ${prFilterMuscle === m ? 'active' : ''}" data-m="${escapeAttr(m)}">${escapeHTML(m)}</button>
-  `).join('');
-  chipsWrap.querySelectorAll('.filter-chip').forEach(b => {
-    b.addEventListener('click', () => {
-      prFilterMuscle = b.dataset.m;
-      renderPRsView();
+  lbWrap.querySelectorAll('[data-select-compare]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      friendsUI.selectedFriendId = btn.dataset.selectCompare;
+      renderFriendsView();
+      document.getElementById('friendsCompareCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
   });
 
-  const q = normalizeStr(prSearchQuery);
-  const filtered = allPRs.filter(p => {
-    if (prFilterMuscle !== 'Todos' && p.muscle !== prFilterMuscle) return false;
-    if (q && !normalizeStr(`${p.name} ${p.muscle}`).includes(q)) return false;
-    return true;
-  });
+  // Cara a Cara
+  const chipsWrap = document.getElementById('friendsCompareChips');
+  const bodyWrap = document.getElementById('friendsCompareBody');
+  const subEl = document.getElementById('compareSubtitle');
 
-  const container = document.getElementById('prListContainer');
-  if (filtered.length === 0) {
-    container.innerHTML = `<div class="panel-card" style="text-align:center; color:var(--text-secondary); font-size:13px;">${allPRs.length === 0 ? 'Completá y guardá tu primera sesión con cargas para ver tus récords personales acá.' : 'No hay PRs que coincidan con el filtro.'}</div>`;
+  if (friendProfiles.length === 0) {
+    subEl.textContent = 'Sin amigos conectados';
+    chipsWrap.innerHTML = '';
+    bodyWrap.innerHTML = `
+      <div class="hm-detail-empty">
+        Todavía no tenés amigos agregados. Compartí tu link de invitación arriba o agregá a otro usuario de tu planilla para comparar PRs, días de gym y balance muscular.
+      </div>
+    `;
     return;
   }
 
-  container.innerHTML = filtered.map(p => `
-    <div class="pr-detail-card">
-      <div class="pr-detail-top">
-        <div>
-          <div style="font-size:14.5px; font-weight:700; color:var(--text-primary);">${escapeHTML(p.name)}</div>
-          <div style="font-size:11.5px; color:var(--text-secondary); margin-top:2px;">${escapeHTML(p.muscle)} · Récord: ${escapeHTML(p.date)}</div>
+  if (!friendsUI.selectedFriendId || !friendProfiles.some(p => p.id === friendsUI.selectedFriendId)) {
+    friendsUI.selectedFriendId = friendProfiles[0].id;
+  }
+
+  chipsWrap.innerHTML = friendProfiles.map(fp => `
+    <button type="button" class="filter-chip ${fp.id === friendsUI.selectedFriendId ? 'active' : ''}" data-cmp-friend="${escapeAttr(fp.id)}">
+      ${escapeHTML(fp.name)}
+    </button>
+  `).join('');
+
+  chipsWrap.querySelectorAll('[data-cmp-friend]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      friendsUI.selectedFriendId = btn.dataset.cmpFriend;
+      renderFriendsView();
+    });
+  });
+
+  const targetFriend = friendProfiles.find(p => p.id === friendsUI.selectedFriendId);
+  subEl.textContent = `${meMeta.name} vs ${targetFriend.name}`;
+  const cmp = computeFriendComparison(meMeta, state, targetFriend, loadProfileState(targetFriend.id), friendsUI.range);
+
+  const renderDualRow = (label, vMe, vFr, suffix = '') => {
+    const maxV = Math.max(1, vMe, vFr);
+    const pMe = Math.round((vMe / maxV) * 100);
+    const pFr = Math.round((vFr / maxV) * 100);
+    return `
+      <div class="h2h-metric-row">
+        <div class="h2h-metric-head">
+          <span class="h2h-val-me tabular">${vMe}${suffix}</span>
+          <span class="h2h-metric-label">${escapeHTML(label)}</span>
+          <span class="h2h-val-fr tabular">${vFr}${suffix}</span>
         </div>
-        <span class="muscle-tag" style="color:#FCD34D; background:var(--gold-soft);">PR</span>
+        <div class="h2h-dual-bar">
+          <div class="h2h-bar-half left"><div class="h2h-fill-me" style="width:${vMe > 0 ? Math.max(6, pMe) : 0}%;"></div></div>
+          <div class="h2h-bar-half"><div class="h2h-fill-fr" style="width:${vFr > 0 ? Math.max(6, pFr) : 0}%;"></div></div>
+        </div>
       </div>
-      <div class="pr-detail-stats">
-        <div class="pr-mini-stat">
-          <div class="pr-mini-label">Mejor Peso</div>
-          <div class="pr-mini-val gold tabular">${p.bestWeight}x${p.bestWeightReps}</div>
+    `;
+  };
+
+  const duelsHTML = cmp.prDuels.length === 0
+    ? `<div class="hm-detail-empty">Cuando alguno registre PRs con cargas, aparecerá el duelo de 1RM acá.</div>`
+    : cmp.prDuels.map(d => `
+      <div class="pr-duel-row">
+        <div class="pr-duel-title">
+          <span>${escapeHTML(d.name)}</span>
+          ${d.shared && d.diffKg > 0 ? `<span class="heading-sub tabular">Dif: ${d.diffKg} kg</span>` : ''}
         </div>
-        <div class="pr-mini-stat">
-          <div class="pr-mini-label">1RM Est.</div>
-          <div class="pr-mini-val tabular">${p.est1RM} kg</div>
+        <div class="pr-duel-cols">
+          <div class="pr-duel-cell ${d.winner === 'me' ? 'winner' : ''}">
+            <span class="tabular"><strong>${d.my1RM ? `${d.my1RM} kg` : '-'}</strong> <span style="color:var(--text-muted); font-size:11px;">(${d.myBest})</span></span>
+            ${d.winner === 'me' ? `<span class="winner-icon">${svgIcon('trophy', 13)}</span>` : ''}
+          </div>
+          <div class="pr-duel-cell ${d.winner === 'friend' ? 'winner' : ''}">
+            <span class="tabular"><strong>${d.friend1RM ? `${d.friend1RM} kg` : '-'}</strong> <span style="color:var(--text-muted); font-size:11px;">(${d.friendBest})</span></span>
+            ${d.winner === 'friend' ? `<span class="winner-icon">${svgIcon('trophy', 13)}</span>` : ''}
+          </div>
         </div>
-        <div class="pr-mini-stat">
-          <div class="pr-mini-label">Vol. Serie</div>
-          <div class="pr-mini-val tabular">${p.bestSetVol} kg</div>
-        </div>
+      </div>
+    `).join('');
+
+  const topMusclesHTML = cmp.muscleCompare.slice(0, 8).map(m =>
+    renderDualRow(m.label, m.mySets, m.friendSets, 's')
+  ).join('');
+
+  bodyWrap.innerHTML = `
+    <div class="h2h-banner">
+      <div>
+        <div class="h2h-user-name" style="color:#93C5FD;">${escapeHTML(cmp.me.name)}</div>
+        <div class="h2h-user-sub">${cmp.me.prs.length} PRs registrados</div>
+      </div>
+      <span class="h2h-vs">VS</span>
+      <div>
+        <div class="h2h-user-name" style="color:#6EE7B7;">${escapeHTML(cmp.friend.name)}</div>
+        <div class="h2h-user-sub">${cmp.friend.prs.length} PRs registrados</div>
       </div>
     </div>
-  `).join('');
+
+    ${renderDualRow('Días entrenados', cmp.me.gymDays, cmp.friend.gymDays)}
+    ${renderDualRow('Sesiones totales', cmp.me.sessions, cmp.friend.sessions)}
+    ${renderDualRow('Series completadas', cmp.me.totalSets, cmp.friend.totalSets)}
+    ${renderDualRow('Volumen total', cmp.me.totalVolume, cmp.friend.totalVolume, ' kg')}
+    ${renderDualRow('Racha semanal', cmp.me.weekStreak, cmp.friend.weekStreak, ' sem')}
+
+    <div class="h2h-focus-grid">
+      <div class="h2h-focus-card">
+        <strong>${escapeHTML(cmp.me.name)}</strong>
+        <div class="h2h-focus-line">Más entrena: <span style="color:#6EE7B7; font-weight:700;">${cmp.me.mostTrained ? `${escapeHTML(cmp.me.mostTrained.label)} (${cmp.me.mostTrained.effectiveSets}s)` : '-'}</span></div>
+        <div class="h2h-focus-line">Menos entrena: <span style="color:#FCD34D; font-weight:700;">${cmp.me.leastTrained ? `${escapeHTML(cmp.me.leastTrained.label)} (${cmp.me.leastTrained.effectiveSets}s)` : '-'}</span></div>
+      </div>
+      <div class="h2h-focus-card">
+        <strong>${escapeHTML(cmp.friend.name)}</strong>
+        <div class="h2h-focus-line">Más entrena: <span style="color:#6EE7B7; font-weight:700;">${cmp.friend.mostTrained ? `${escapeHTML(cmp.friend.mostTrained.label)} (${cmp.friend.mostTrained.effectiveSets}s)` : '-'}</span></div>
+        <div class="h2h-focus-line">Menos entrena: <span style="color:#FCD34D; font-weight:700;">${cmp.friend.leastTrained ? `${escapeHTML(cmp.friend.leastTrained.label)} (${cmp.friend.leastTrained.effectiveSets}s)` : '-'}</span></div>
+      </div>
+    </div>
+
+    <div class="section-heading mt-10" style="margin-bottom:8px;">
+      <h2>Duelo de PRs (1RM Epley)</h2>
+      <span class="heading-sub">Azul: vos · Verde: amigo</span>
+    </div>
+    ${duelsHTML}
+
+    <div class="section-heading mt-10" style="margin-bottom:8px;">
+      <h2>Series efectivas por músculo</h2>
+    </div>
+    ${topMusclesHTML}
+
+    <div style="margin-top:12px; text-align:right;">
+      <button type="button" class="mini-action-btn danger-btn" id="removeCurrentFriendBtn">Quitar amigo</button>
+    </div>
+  `;
+
+  document.getElementById('removeCurrentFriendBtn')?.addEventListener('click', () => {
+    removeFriendBidirectional(targetFriend.id);
+  });
 }
 
 /* ============================================================================
-   9. EXERCISE PICKER MODAL (250 EJERCICIOS CON BÚSQUEDA + FILTROS)
+   10. EXERCISE PICKER MODAL (300 EJERCICIOS CON BÚSQUEDA + FILTROS)
    ============================================================================ */
 const pickerState = {
   dayId: null,
@@ -2078,8 +2707,9 @@ const pickerState = {
   query: ''
 };
 
-function openExercisePicker(dayId, slotId = null) {
+function openExercisePicker(dayId, slotId = null, forceScope = null) {
   const rut = getActiveRoutine();
+  if (!rut) return;
   const day = rut.days.find(d => d.id === dayId);
   if (!day) return;
 
@@ -2089,11 +2719,11 @@ function openExercisePicker(dayId, slotId = null) {
   pickerState.locationFilter = 'all';
   pickerState.modalityFilter = 'all';
   pickerState.query = '';
-  pickerState.scope = slotId ? 'today' : 'fixed';
+  pickerState.scope = forceScope || (slotId ? 'today' : 'fixed');
 
   const isNew = !slotId;
   document.getElementById('pickerTitle').textContent = isNew ? 'Agregar ejercicio al día' : 'Editar ejercicio';
-  document.getElementById('pickerScopeRow').style.display = isNew ? 'none' : 'grid';
+  document.getElementById('pickerScopeRow').style.display = (isNew || forceScope === 'fixed') ? 'none' : 'grid';
   document.getElementById('pickerDeleteBtn').style.display = isNew ? 'none' : 'inline-flex';
   document.getElementById('pickerSearchInput').value = '';
   document.getElementById('pickerLocationFilter').value = 'all';
@@ -2113,7 +2743,7 @@ function openExercisePicker(dayId, slotId = null) {
     document.getElementById('pickerRestInput').value = 90;
   }
 
-  document.querySelectorAll('.scope-btn').forEach(b => {
+  document.querySelectorAll('#pickerScopeRow .scope-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.scope === pickerState.scope);
   });
 
@@ -2196,6 +2826,7 @@ function renderPickerList() {
 
 function applyPickerChanges() {
   const rut = getActiveRoutine();
+  if (!rut) return;
   const day = rut.days.find(d => d.id === pickerState.dayId);
   if (!day) return;
 
@@ -2243,15 +2874,16 @@ function applyPickerChanges() {
     ensureActiveSets(rut.id, day.id, newSlotId, setsCount);
   }
 
+  state.currentDayId = day.id;
   saveState();
   closeExercisePicker();
-  renderTrainView();
+  renderAllActiveViews();
   showToast(slotId ? 'Ejercicio actualizado' : 'Ejercicio agregado al día');
   syncManager.autoSyncOnSave();
 }
 
 /* ============================================================================
-   10. RENDER: SETTINGS & NAVIGATION
+   11. RENDER: AJUSTES Y NAVEGACIÓN
    ============================================================================ */
 function renderSettingsView() {
   updateProfileHeaderUI();
@@ -2263,6 +2895,10 @@ function renderSettingsView() {
 }
 
 function switchView(viewName) {
+  if (viewName === 'prs') {
+    progressUI.subTab = 'prs';
+    viewName = 'progress';
+  }
   currentView = viewName;
   document.querySelectorAll('.view-section').forEach(v => v.classList.remove('active'));
   document.getElementById(`view-${viewName}`)?.classList.add('active');
@@ -2275,48 +2911,45 @@ function switchView(viewName) {
   });
 
   const isTrain = viewName === 'train';
-  document.getElementById('dayTabs').style.display = isTrain ? 'flex' : 'none';
-  document.getElementById('workoutMetrics').style.display = isTrain ? 'flex' : 'none';
-  document.getElementById('progressTrack').style.display = isTrain ? 'block' : 'none';
-
   if (isTrain) {
-    renderDayTabs();
     renderTrainView();
   } else {
+    document.getElementById('dayTabs').style.display = 'none';
+    document.getElementById('workoutMetrics').style.display = 'none';
+    document.getElementById('progressTrack').style.display = 'none';
+
     const titles = {
       routines: 'Armador de Rutinas',
-      progress: 'Progreso y Analíticas',
-      prs: 'Récords Personales (PRs)',
+      progress: 'Progreso, PRs e Historial',
+      friends: 'Amigos y Comparativa',
       settings: 'Ajustes y Google Sheets'
     };
     const badges = {
       routines: 'RUTINAS',
       progress: 'STATS',
-      prs: 'PRs',
+      friends: 'AMIGOS',
       settings: 'APP'
     };
     document.getElementById('sessionTitle').textContent = titles[viewName] || 'Rutina Híbrida';
     document.getElementById('envBadge').textContent = badges[viewName] || 'APP';
     if (viewName === 'routines') renderRoutinesView();
     if (viewName === 'progress') renderProgressView();
-    if (viewName === 'prs') renderPRsView();
+    if (viewName === 'friends') renderFriendsView();
     if (viewName === 'settings') renderSettingsView();
   }
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
 function renderAllActiveViews() {
-  if (currentView === 'train') {
-    renderDayTabs();
-    renderTrainView();
-  } else if (currentView === 'routines') renderRoutinesView();
+  if (currentView === 'train') renderTrainView();
+  else if (currentView === 'routines') renderRoutinesView();
   else if (currentView === 'progress') renderProgressView();
-  else if (currentView === 'prs') renderPRsView();
+  else if (currentView === 'friends') renderFriendsView();
   else if (currentView === 'settings') renderSettingsView();
 }
 
 /* ============================================================================
-   11. MODALS, TOAST Y UTILIDADES
+   12. MODALES, TOAST Y UTILIDADES
    ============================================================================ */
 function openModal({ title, desc = '', bodyHTML = '', actions = [] }) {
   document.getElementById('modalTitle').textContent = title;
@@ -2346,7 +2979,7 @@ function showToast(msg, isGold = false) {
   el.classList.toggle('gold', isGold);
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 2500);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
 }
 
 function normalizeStr(s) {
@@ -2384,7 +3017,7 @@ async function copyText(text, okMsg = 'Copiado al portapapeles') {
 }
 
 /* ============================================================================
-   12. EVENT LISTENERS GLOBALES E INICIALIZACIÓN
+   13. EVENT LISTENERS GLOBALES E INICIALIZACIÓN
    ============================================================================ */
 function bindEvents() {
   document.getElementById('syncStatusPill').addEventListener('click', () => switchView('settings'));
@@ -2396,11 +3029,15 @@ function bindEvents() {
     e.preventDefault();
     createOrLoginProfile(document.getElementById('profileNameInput').value);
   });
+
   document.getElementById('sessionTimerBtn').addEventListener('click', toggleSessionTimer);
   document.getElementById('finishWorkoutBtn').addEventListener('click', finishWorkout);
-  document.getElementById('addExerciseToDayBtn').addEventListener('click', () => openExercisePicker(getCurrentDay().id, null));
+  document.getElementById('addExerciseToDayBtn').addEventListener('click', () => {
+    const day = getCurrentDay();
+    if (day) openExercisePicker(day.id, null);
+  });
 
-  // Bottom Navigation
+  // Bottom Nav
   document.querySelectorAll('.nav-item').forEach(btn => {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
@@ -2420,13 +3057,60 @@ function bindEvents() {
   });
   document.getElementById('restCloseBtn').addEventListener('click', stopRestTimer);
 
-  // Routines modal
+  // Routines: blank week, randomizer, hybrid preset, inline name, add day
+  document.getElementById('openBlankRoutineBtn').addEventListener('click', openBlankRoutineModal);
   document.getElementById('openNewRoutineBtn').addEventListener('click', openNewRoutineModal);
+  document.getElementById('loadHybridPresetBtn').addEventListener('click', loadHybridPresetRoutine);
+
+  document.getElementById('activeRoutineNameInput').addEventListener('change', e => {
+    const rut = getActiveRoutine();
+    if (!rut) return;
+    rut.name = e.target.value.trim() || rut.name;
+    saveState();
+    renderRoutinesView();
+    syncManager.autoSyncOnSave();
+  });
+
+  document.getElementById('builderAddDayBtn').addEventListener('click', () => {
+    const rut = getActiveRoutine();
+    if (!rut || rut.days.length >= 7) return;
+    const nextDay = createBlankDay(rut.days.length);
+    rut.days.push(nextDay);
+    if (!state.activeSetsByRoutine[rut.id]) state.activeSetsByRoutine[rut.id] = {};
+    state.activeSetsByRoutine[rut.id][nextDay.id] = {};
+    builderDayId = nextDay.id;
+    saveState();
+    renderRoutinesView();
+    showToast(`Día ${nextDay.shortDay} agregado`);
+    syncManager.autoSyncOnSave();
+  });
+
+  // Blank Routine Modal
+  document.getElementById('blankRoutineCloseBtn').addEventListener('click', closeBlankRoutineModal);
+  document.getElementById('blankRoutineCancelBtn').addEventListener('click', closeBlankRoutineModal);
+  document.getElementById('blankRoutineCreateBtn').addEventListener('click', () => {
+    if (!blankRoutineDraft) return;
+    const name = document.getElementById('blankRoutineNameInput').value.trim() || 'Mi Semana Personalizada';
+    const days = blankRoutineDraft.selectedIndices.map(idx => blankRoutineDraft.dayMeta[idx]);
+    const created = createBlankRoutine({ name, days });
+    state.routines.push(created);
+    state.activeRoutineId = created.id;
+    state.currentDayId = created.days[0].id;
+    builderDayId = created.days[0].id;
+    state.activeSetsByRoutine[created.id] = buildActiveSetsForRoutine(created);
+    saveState();
+    closeBlankRoutineModal();
+    switchView('routines');
+    showToast(`Semana "${created.name}" creada. Agregá tus ejercicios.`);
+    syncManager.autoSyncOnSave();
+  });
+
+  // Randomized Routine Modal
   document.getElementById('newRoutineCloseBtn').addEventListener('click', closeNewRoutineModal);
   document.getElementById('newRoutineCancelBtn').addEventListener('click', closeNewRoutineModal);
   document.getElementById('newRoutineCreateBtn').addEventListener('click', () => {
     if (!newRoutineDraft) return;
-    newRoutineDraft.name = document.getElementById('newRoutineNameInput').value.trim() || 'Mi Rutina Personalizada';
+    newRoutineDraft.name = document.getElementById('newRoutineNameInput').value.trim() || 'Rutina Aleatoria';
     const created = generateFullRoutine(newRoutineDraft, state.rotationHistory);
     state.routines.push(created);
     state.activeRoutineId = created.id;
@@ -2436,8 +3120,8 @@ function bindEvents() {
     recordRotationIds(created.days.flatMap(d => d.slots.map(s => s.libId)));
     saveState();
     closeNewRoutineModal();
-    renderRoutinesView();
-    showToast(`Rutina "${created.name}" creada y activada`);
+    renderAllActiveViews();
+    showToast(`Rutina "${created.name}" generada y activada`);
     syncManager.autoSyncOnSave();
   });
 
@@ -2477,7 +3161,6 @@ function bindEvents() {
     renderProgressView();
   });
 
-  // Body Weight logger
   document.getElementById('addWeightBtn').addEventListener('click', () => {
     const inp = document.getElementById('newWeightInput');
     const noteInp = document.getElementById('newWeightNote');
@@ -2503,10 +3186,66 @@ function bindEvents() {
     syncManager.autoSyncOnSave();
   });
 
-  // PRs search
   document.getElementById('prSearchInput').addEventListener('input', e => {
     prSearchQuery = e.target.value;
-    renderPRsView();
+    renderPRsPane();
+  });
+
+  // Friends actions
+  document.getElementById('shareFriendLinkBtn').addEventListener('click', async () => {
+    const prof = getActiveProfile();
+    if (!prof) return;
+    const link = getMyFriendInviteUrl();
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: 'Sumate como amigo en Rutina Tracker',
+          text: `Entrá a este link para agregarte como amigo de ${prof.name} y comparar PRs y días de gym:`,
+          url: link
+        });
+        return;
+      } catch {
+        // Fallback a copiar
+      }
+    }
+    copyText(link, 'Link de amigo copiado. Enviaselo por WhatsApp.');
+  });
+
+  document.getElementById('copyFriendLinkBtn').addEventListener('click', () => {
+    if (!activeProfileId) return;
+    copyText(getMyFriendInviteUrl(), 'Link de amigo copiado');
+  });
+
+  document.getElementById('addFriendForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const inp = document.getElementById('addFriendInput');
+    const raw = inp.value.trim();
+    const targetId = normalizeProfileId(raw);
+    if (!targetId) {
+      showToast('Escribí el nombre de usuario de tu amigo');
+      return;
+    }
+    if (targetId === activeProfileId) {
+      showToast('No podés agregarte a vos mismo');
+      return;
+    }
+    const exists = profiles.find(p => p.id === targetId);
+    if (!exists) {
+      showToast('Ese usuario todavía no sincronizó en la planilla. Compartile tu link de amigo.');
+      return;
+    }
+    connectFriendsBidirectional(activeProfileId, targetId);
+    friendsUI.selectedFriendId = targetId;
+    inp.value = '';
+    renderFriendsView();
+  });
+
+  document.querySelectorAll('[data-friends-range]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      friendsUI.range = btn.dataset.friendsRange;
+      document.querySelectorAll('[data-friends-range]').forEach(b => b.classList.toggle('active', b === btn));
+      renderFriendsView();
+    });
   });
 
   // Exercise Picker Modal
@@ -2533,7 +3272,7 @@ function bindEvents() {
   });
   document.getElementById('pickerDeleteBtn').addEventListener('click', () => {
     const rut = getActiveRoutine();
-    const day = rut.days.find(d => d.id === pickerState.dayId);
+    const day = rut?.days.find(d => d.id === pickerState.dayId);
     if (!day || !pickerState.slotId) return;
     day.slots = day.slots.filter(s => s.slotId !== pickerState.slotId);
     if (state.activeSetsByRoutine[rut.id]?.[day.id]) {
@@ -2541,7 +3280,7 @@ function bindEvents() {
     }
     saveState();
     closeExercisePicker();
-    renderTrainView();
+    renderAllActiveViews();
     showToast('Ejercicio eliminado del día');
     syncManager.autoSyncOnSave();
   });
@@ -2612,7 +3351,7 @@ function bindEvents() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `rutina_hibrida_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `rutina_hibrida_${activeProfileId || 'perfil'}_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
     showToast('Backup JSON descargado');
@@ -2672,8 +3411,8 @@ function bindEvents() {
 
   document.getElementById('resetAllBtn').addEventListener('click', () => {
     openModal({
-      title: 'Reiniciar datos de fábrica',
-      desc: 'Se borrará tu historial, PRs, rutinas personalizadas y peso corporal local.',
+      title: 'Reiniciar datos de este perfil',
+      desc: 'Se borrarán las rutinas, historial, PRs y peso corporal de este perfil.',
       actions: [
         { label: 'Cancelar', cls: 'btn-outline', onClick: closeModal },
         {
@@ -2686,20 +3425,22 @@ function bindEvents() {
             stopRestTimer();
             closeModal();
             switchView('train');
-            showToast('Datos reiniciados');
+            showToast('Datos del perfil reiniciados');
+            syncManager.autoSyncOnSave();
           }
         }
       ]
     });
   });
 
-  // Backdrop click & Escape key for all modals
-  ['modalBackdrop', 'pickerBackdrop', 'newRoutineBackdrop', 'profileBackdrop'].forEach(id => {
+  // Backdrop click & Escape key
+  ['modalBackdrop', 'pickerBackdrop', 'newRoutineBackdrop', 'blankRoutineBackdrop', 'profileBackdrop'].forEach(id => {
     document.getElementById(id).addEventListener('click', e => {
       if (e.target.id === id) {
         if (id === 'modalBackdrop') closeModal();
         if (id === 'pickerBackdrop') closeExercisePicker();
         if (id === 'newRoutineBackdrop') closeNewRoutineModal();
+        if (id === 'blankRoutineBackdrop') closeBlankRoutineModal();
         if (id === 'profileBackdrop') closeProfileModal(false);
       }
     });
@@ -2710,20 +3451,22 @@ function bindEvents() {
       closeModal();
       closeExercisePicker();
       closeNewRoutineModal();
+      closeBlankRoutineModal();
       closeProfileModal(false);
     }
   });
 }
 
-// Arranque instantáneo desde localStorage + auto-sync silencioso en paralelo
 function init() {
+  captureFriendInviteFromURL();
   bindEvents();
   updateProfileHeaderUI();
-  renderDayTabs();
   renderTrainView();
   syncManager.initStatus();
   if (!activeProfileId) {
     openProfileModal({ required: true });
+  } else {
+    processPendingFriendInvite();
   }
   syncManager.autoSyncOnLoad();
 }

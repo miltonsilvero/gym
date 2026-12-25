@@ -33,7 +33,7 @@
               <span class="profile-pill-name" id="headerProfileName">Perfil</span>
             </button>
           </div>
-          <h1 class="session-title" id="sessionTitle">Torso A: Pecho y Espalda</h1>
+          <h1 class="session-title" id="sessionTitle">Sin rutina activa</h1>
         </div>
         <div class="header-metrics" id="workoutMetrics">
           <button type="button" class="metric-pill tabular" id="sessionTimerBtn" aria-label="Cronómetro de sesión">
@@ -53,15 +53,19 @@
     <main class="app-main" id="appMain">
       <!-- VIEW 1: ENTRENAR -->
       <section class="view-section active" id="view-train" aria-label="Entrenar">
-        <div class="day-summary-banner" id="daySummaryBanner"></div>
-        <div id="exerciseList"></div>
-        <button type="button" class="btn-outline full-btn" id="addExerciseToDayBtn">
-          + Agregar ejercicio a este día
-        </button>
-        <button type="button" class="finish-btn" id="finishWorkoutBtn">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>
-          <span>Terminar y guardar sesión</span>
-        </button>
+        <div id="emptyRoutineView" hidden></div>
+        <div id="activeRoutineView">
+          <div class="day-summary-banner" id="daySummaryBanner"></div>
+          <div id="exerciseList"></div>
+          <button type="button" class="btn-outline full-btn" id="addExerciseToDayBtn">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span>Agregar ejercicio a este día</span>
+          </button>
+          <button type="button" class="finish-btn" id="finishWorkoutBtn">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>
+            <span>Terminar y guardar sesión</span>
+          </button>
+        </div>
       </section>
 
       <!-- VIEW 2: RUTINAS -->
@@ -69,27 +73,52 @@
         <div class="panel-card">
           <div class="section-heading">
             <h2>Tus Rutinas</h2>
-            <button type="button" class="btn-solid compact-btn" id="openNewRoutineBtn">+ Nueva rutina</button>
+            <span class="heading-sub" id="routinesCountBadge">0 rutinas</span>
           </div>
-          <div id="routinesList"></div>
+          <div class="routine-create-actions">
+            <button type="button" class="btn-solid" id="openBlankRoutineBtn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              <span>Armar desde cero</span>
+            </button>
+            <button type="button" class="btn-outline" id="openNewRoutineBtn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+              <span>Generar aleatoria</span>
+            </button>
+          </div>
+          <button type="button" class="btn-outline full-btn mt-8" id="loadHybridPresetBtn">
+            Cargar plantilla Híbrida 5 días (Gym y Casa)
+          </button>
+          <div id="routinesList" class="mt-10"></div>
         </div>
 
-        <div class="panel-card" id="routineEditorCard">
+        <div class="panel-card" id="routineEditorCard" hidden>
           <div class="section-heading">
-            <h2 id="routineEditorTitle">Configurar días y rotación</h2>
+            <h2 id="routineEditorTitle">Configurar días y ejercicios</h2>
           </div>
-          <div class="day-tabs-inline" id="builderDayTabs"></div>
+          <div class="builder-block">
+            <label for="activeRoutineNameInput" class="input-label">Nombre de la rutina</label>
+            <input type="text" id="activeRoutineNameInput" class="text-input" placeholder="Nombre de la rutina" />
+          </div>
+          <div class="day-tabs-inline-row">
+            <div class="day-tabs-inline" id="builderDayTabs"></div>
+            <button type="button" class="mini-action-btn accent-btn" id="builderAddDayBtn" aria-label="Agregar día a la rutina">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              <span>Día</span>
+            </button>
+          </div>
           <div id="builderDayConfig"></div>
         </div>
       </section>
 
-      <!-- VIEW 3: PROGRESO / ANALÍTICAS -->
-      <section class="view-section" id="view-progress" aria-label="Progreso y analíticas">
-        <div class="subtab-bar" role="tablist" aria-label="Secciones de progreso">
+      <!-- VIEW 3: PROGRESO / ANALÍTICAS / PRs / HISTORIAL -->
+      <section class="view-section" id="view-progress" aria-label="Progreso, PRs e historial">
+        <div class="subtab-bar-3" role="tablist" aria-label="Secciones de progreso">
           <button type="button" class="subtab-btn active" data-progress-tab="analytics" role="tab" aria-selected="true">Analíticas</button>
+          <button type="button" class="subtab-btn" data-progress-tab="prs" role="tab" aria-selected="false">PRs</button>
           <button type="button" class="subtab-btn" data-progress-tab="history" role="tab" aria-selected="false">Historial (<span id="historyTabCount">0</span>)</button>
         </div>
 
+        <!-- SUB-PESTAÑA 1: ANALÍTICAS -->
         <div id="progressAnalyticsPane">
           <div class="range-chips-row" id="analyticsRangeRow" role="group" aria-label="Rango temporal">
             <button type="button" class="filter-chip" data-range="7">7 días</button>
@@ -98,7 +127,6 @@
             <button type="button" class="filter-chip" data-range="all">Todo</button>
           </div>
 
-          <!-- 1. BODY HEATMAP -->
           <div class="panel-card">
             <div class="section-heading stack-xs">
               <h2>Mapa de Calor Muscular</h2>
@@ -110,7 +138,6 @@
             <div id="heatmapContainer"></div>
           </div>
 
-          <!-- 2. CONSISTENCIA / CALENDARIO -->
           <div class="panel-card">
             <div class="section-heading">
               <h2>Consistencia Semanal</h2>
@@ -128,7 +155,6 @@
             </div>
           </div>
 
-          <!-- 3. VOLUMEN SEMANAL -->
           <div class="panel-card">
             <div class="section-heading stack-xs">
               <h2>Volumen Semanal</h2>
@@ -144,7 +170,6 @@
             </div>
           </div>
 
-          <!-- 4. EVOLUCIÓN DE FUERZA -->
           <div class="panel-card">
             <div class="section-heading">
               <h2>Evolución de Fuerza</h2>
@@ -159,7 +184,6 @@
             </div>
           </div>
 
-          <!-- 5. PESO CORPORAL -->
           <div class="panel-card">
             <div class="section-heading">
               <h2>Tendencia de Peso Corporal</h2>
@@ -188,7 +212,6 @@
             </details>
           </div>
 
-          <!-- 6. DISTRIBUCIÓN POR MÚSCULO -->
           <div class="panel-card">
             <div class="section-heading">
               <h2>Balance por Grupo Muscular</h2>
@@ -198,7 +221,26 @@
           </div>
         </div>
 
-        <!-- SUB-PESTAÑA HISTORIAL -->
+        <!-- SUB-PESTAÑA 2: PRs -->
+        <div id="progressPrsPane" hidden>
+          <div class="panel-card">
+            <div class="section-heading">
+              <h2>Básicos Destacados</h2>
+              <span class="heading-sub">1RM Epley</span>
+            </div>
+            <div class="featured-pr-grid" id="featuredPrGrid"></div>
+          </div>
+
+          <div class="panel-card compact-card">
+            <label for="prSearchInput" class="sr-only">Buscar ejercicio en tus PRs</label>
+            <input type="search" id="prSearchInput" class="text-input" placeholder="Buscar ejercicio en tus PRs..." />
+            <div class="chips-row mt-8" id="prFilterChips"></div>
+          </div>
+
+          <div id="prListContainer"></div>
+        </div>
+
+        <!-- SUB-PESTAÑA 3: HISTORIAL -->
         <div id="progressHistoryPane" hidden>
           <div class="section-heading px-4">
             <h2>Sesiones Guardadas</h2>
@@ -208,23 +250,56 @@
         </div>
       </section>
 
-      <!-- VIEW 4: PRs -->
-      <section class="view-section" id="view-prs" aria-label="Récords personales">
+      <!-- VIEW 4: AMIGOS Y COMPARACIÓN -->
+      <section class="view-section" id="view-friends" aria-label="Amigos y comparativa">
         <div class="panel-card">
           <div class="section-heading">
-            <h2>Básicos Destacados</h2>
-            <span class="heading-sub">1RM Epley</span>
+            <h2>Invitar Amigos</h2>
+            <span class="heading-sub" id="friendsCountBadge">0 amigos</span>
           </div>
-          <div class="featured-pr-grid" id="featuredPrGrid"></div>
+          <p class="card-copy">
+            Compartí tu link de amigo: cuando el otro entra con su perfil quedan conectados automáticamente para comparar PRs, días de gym y músculos entrenados.
+          </p>
+          <div class="btn-row-2">
+            <button type="button" class="btn-solid" id="shareFriendLinkBtn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+              <span>Compartir link</span>
+            </button>
+            <button type="button" class="btn-outline" id="copyFriendLinkBtn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+              <span>Copiar link</span>
+            </button>
+          </div>
+          <form id="addFriendForm" class="profile-input-row mt-10" autocomplete="off">
+            <label for="addFriendInput" class="sr-only">Nombre de usuario del amigo</label>
+            <input type="text" id="addFriendInput" class="text-input" placeholder="Agregar por usuario (ej: Lucas)" maxlength="28" />
+            <button type="submit" class="btn-outline">Agregar</button>
+          </form>
+          <div id="discoverProfilesWrap" class="mt-10" hidden>
+            <div class="input-label">Otros usuarios en tu planilla</div>
+            <div id="discoverProfilesList" class="chips-wrap"></div>
+          </div>
         </div>
 
-        <div class="panel-card compact-card">
-          <label for="prSearchInput" class="sr-only">Buscar ejercicio en tus PRs</label>
-          <input type="search" id="prSearchInput" class="text-input" placeholder="Buscar ejercicio en tus PRs..." />
-          <div class="chips-row mt-8" id="prFilterChips"></div>
+        <div class="panel-card">
+          <div class="section-heading stack-xs">
+            <h2>Ranking del Grupo</h2>
+            <div class="segmented-toggle" role="group" aria-label="Período de comparación">
+              <button type="button" class="seg-btn active" data-friends-range="30">30 días</button>
+              <button type="button" class="seg-btn" data-friends-range="all">Todo</button>
+            </div>
+          </div>
+          <div id="friendsLeaderboard"></div>
         </div>
 
-        <div id="prListContainer"></div>
+        <div class="panel-card" id="friendsCompareCard">
+          <div class="section-heading">
+            <h2>Cara a Cara</h2>
+            <span class="heading-sub" id="compareSubtitle">Elegí un amigo</span>
+          </div>
+          <div class="chips-row" id="friendsCompareChips"></div>
+          <div id="friendsCompareBody" class="mt-10"></div>
+        </div>
       </section>
 
       <!-- VIEW 5: AJUSTES -->
@@ -238,7 +313,7 @@
             <div class="profile-avatar-lg" id="settingsProfileAvatar" aria-hidden="true">?</div>
             <div class="active-profile-meta">
               <div class="active-profile-name" id="settingsProfileName">Sin perfil</div>
-              <div class="active-profile-sub">Cada perfil guarda sus propias rutinas, historial, PRs y peso.</div>
+              <div class="active-profile-sub">Cada perfil guarda sus propias rutinas, amigos, historial, PRs y peso.</div>
             </div>
           </div>
           <div class="btn-row-2 mt-8">
@@ -284,7 +359,7 @@
           <div class="setting-row">
             <div>
               <div class="setting-title">Auto-iniciar descanso</div>
-              <div class="setting-sub">Arranca el temporizador al marcar una serie (✓)</div>
+              <div class="setting-sub">Arranca el temporizador al marcar una serie completada</div>
             </div>
             <label class="switch">
               <input type="checkbox" id="toggleAutoRest" />
@@ -324,7 +399,7 @@
           <div class="section-heading">
             <h2 class="danger-title">Zona de Peligro</h2>
           </div>
-          <button type="button" class="btn-danger full-btn" id="resetAllBtn">Reiniciar datos de fábrica</button>
+          <button type="button" class="btn-danger full-btn" id="resetAllBtn">Reiniciar datos de este perfil</button>
         </div>
       </section>
     </main>
@@ -340,7 +415,9 @@
       <button type="button" class="rest-btn tabular" id="restMinusBtn">-15s</button>
       <button type="button" class="rest-btn tabular" id="restPlusBtn">+15s</button>
       <button type="button" class="rest-btn primary" id="restToggleBtn">Pausa</button>
-      <button type="button" class="rest-btn" id="restCloseBtn" aria-label="Cerrar temporizador">✕</button>
+      <button type="button" class="rest-btn" id="restCloseBtn" aria-label="Cerrar temporizador">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </div>
   </aside>
 
@@ -359,9 +436,9 @@
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8"/><path d="M17 7h4v4"/></svg>
         <span>Progreso</span>
       </button>
-      <button type="button" class="nav-item" data-view="prs">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 01-10 0V4zM7 6H4v2a3 3 0 003 3M17 6h3v2a3 3 0 01-3 3"/></svg>
-        <span>PRs</span>
+      <button type="button" class="nav-item" data-view="friends">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span>Amigos</span>
       </button>
       <button type="button" class="nav-item" data-view="settings">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09a1.65 1.65 0 00-1-1.51 1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09a1.65 1.65 0 001.51-1 1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
@@ -380,12 +457,14 @@
     </div>
   </div>
 
-  <!-- EXERCISE LIBRARY PICKER MODAL (250 EXERCISES) -->
+  <!-- EXERCISE LIBRARY PICKER MODAL (300 EXERCISES) -->
   <div class="modal-backdrop" id="pickerBackdrop" role="dialog" aria-modal="true" aria-labelledby="pickerTitle" hidden>
     <div class="modal-box">
       <div class="modal-head-row">
         <h3 class="modal-title" id="pickerTitle">Editar ejercicio</h3>
-        <button type="button" class="mini-action-btn" id="pickerCloseBtn" aria-label="Cerrar selector">✕</button>
+        <button type="button" class="mini-action-btn" id="pickerCloseBtn" aria-label="Cerrar selector">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
       <div class="picker-scope-row" id="pickerScopeRow">
         <button type="button" class="scope-btn active" data-scope="today">Cambiar solo hoy</button>
@@ -405,8 +484,8 @@
           <input type="number" id="pickerRestInput" class="tabular" min="15" max="300" step="15" value="90" />
         </div>
       </div>
-      <label for="pickerSearchInput" class="sr-only">Buscar en 250 ejercicios</label>
-      <input type="search" id="pickerSearchInput" class="text-input" placeholder="Buscar en 250 ejercicios (nombre, músculo, equipo)..." />
+      <label for="pickerSearchInput" class="sr-only">Buscar en 300 ejercicios</label>
+      <input type="search" id="pickerSearchInput" class="text-input" placeholder="Buscar en 300 ejercicios (mariposa, peck deck, prensa...)" />
       <div class="picker-filters-row">
         <select id="pickerLocationFilter" class="select-input compact-select" aria-label="Filtrar por lugar">
           <option value="all">Lugar: Todos</option>
@@ -425,7 +504,7 @@
         </select>
       </div>
       <div class="chips-row" id="pickerMuscleChips"></div>
-      <div class="picker-count-line" id="pickerCountLine">250 ejercicios</div>
+      <div class="picker-count-line" id="pickerCountLine">300 ejercicios</div>
       <div class="library-list" id="pickerLibraryList"></div>
       <div class="modal-actions split-actions">
         <button type="button" class="btn-danger" id="pickerDeleteBtn">Eliminar del día</button>
@@ -437,16 +516,18 @@
     </div>
   </div>
 
-  <!-- NEW CUSTOM ROUTINE MODAL -->
+  <!-- NEW RANDOMIZED ROUTINE MODAL -->
   <div class="modal-backdrop" id="newRoutineBackdrop" role="dialog" aria-modal="true" aria-labelledby="newRoutineTitle" hidden>
     <div class="modal-box">
       <div class="modal-head-row">
-        <h3 class="modal-title" id="newRoutineTitle">Crear rutina a medida</h3>
-        <button type="button" class="mini-action-btn" id="newRoutineCloseBtn" aria-label="Cerrar creador">✕</button>
+        <h3 class="modal-title" id="newRoutineTitle">Generar rutina aleatoria</h3>
+        <button type="button" class="mini-action-btn" id="newRoutineCloseBtn" aria-label="Cerrar creador">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
       <div class="field-group">
         <label for="newRoutineNameInput" class="input-label">Nombre de la rutina</label>
-        <input type="text" id="newRoutineNameInput" class="text-input" placeholder="Ej: Upper/Lower 4 días Híbrida" />
+        <input type="text" id="newRoutineNameInput" class="text-input" placeholder="Ej: Push Pull Legs 4 días" />
       </div>
       <div class="field-group mt-8">
         <label class="input-label">Cantidad de días (1 a 7)</label>
@@ -455,7 +536,35 @@
       <div id="newRoutineDaysEditor" class="new-routine-days-list"></div>
       <div class="modal-actions">
         <button type="button" class="btn-outline" id="newRoutineCancelBtn">Cancelar</button>
-        <button type="button" class="btn-solid" id="newRoutineCreateBtn">Generar y activar rutina</button>
+        <button type="button" class="btn-solid" id="newRoutineCreateBtn">Generar y activar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- BLANK WEEK ROUTINE MODAL (CONFECCIONAR DESDE CERO) -->
+  <div class="modal-backdrop" id="blankRoutineBackdrop" role="dialog" aria-modal="true" aria-labelledby="blankRoutineTitle" hidden>
+    <div class="modal-box">
+      <div class="modal-head-row">
+        <h3 class="modal-title" id="blankRoutineTitle">Armar semana desde cero</h3>
+        <button type="button" class="mini-action-btn" id="blankRoutineCloseBtn" aria-label="Cerrar armador">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <p class="modal-desc">
+        Elegí qué días vas a entrenar y si cada día es de Gym o Casa. Después agregás los ejercicios que quieras en cada día.
+      </p>
+      <div class="field-group">
+        <label for="blankRoutineNameInput" class="input-label">Nombre de la rutina</label>
+        <input type="text" id="blankRoutineNameInput" class="text-input" placeholder="Ej: Mi Semana de Gym" />
+      </div>
+      <div class="field-group mt-8">
+        <span class="input-label">Días de la semana</span>
+        <div class="days-count-row" id="blankWeekDaysPicker"></div>
+      </div>
+      <div id="blankSelectedDaysConfig" class="new-routine-days-list"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn-outline" id="blankRoutineCancelBtn">Cancelar</button>
+        <button type="button" class="btn-solid" id="blankRoutineCreateBtn">Crear y elegir ejercicios</button>
       </div>
     </div>
   </div>
@@ -465,16 +574,18 @@
     <div class="modal-box">
       <div class="modal-head-row">
         <h3 class="modal-title" id="profileModalTitle">¿Quién entrena hoy?</h3>
-        <button type="button" class="mini-action-btn" id="profileModalCloseBtn" aria-label="Cerrar perfiles">✕</button>
+        <button type="button" class="mini-action-btn" id="profileModalCloseBtn" aria-label="Cerrar perfiles">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
       <p class="modal-desc" id="profileModalDesc">
-        Elegí tu perfil o escribí un nombre de usuario para crear uno nuevo. No necesita contraseña.
+        Elegí tu perfil o escribí tu nombre de usuario para crear uno nuevo. Sin contraseña.
       </p>
 
       <form id="profileCreateForm" class="profile-create-form" autocomplete="off">
         <label for="profileNameInput" class="input-label">Nombre de usuario</label>
         <div class="profile-input-row">
-          <input type="text" id="profileNameInput" class="text-input" placeholder="Ej: Milton, Sofía..." maxlength="28" required />
+          <input type="text" id="profileNameInput" class="text-input" placeholder="Ej: Milton, Lucas..." maxlength="28" required />
           <button type="submit" class="btn-solid" id="profileSubmitBtn">Entrar</button>
         </div>
         <div class="profile-form-hint">Si el nombre ya existe, iniciás sesión directo en ese perfil.</div>
