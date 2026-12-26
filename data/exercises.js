@@ -1,6 +1,7 @@
 /**
- * Catálogo curado de exactamente 300 ejercicios en español.
- * Cubre gimnasio comercial completo (máquinas, poleas, barras, mancuernas) y entrenamiento en casa.
+ * Catálogo curado de 320 ejercicios en español.
+ * Cubre gimnasio comercial completo (máquinas, sillones, poleas, barras, mancuernas) y casa.
+ * Incluye división anatómica por secciones para Pecho, Espalda y Core.
  */
 
 export const MUSCLE_GROUPS = [
@@ -13,12 +14,75 @@ export const MUSCLE_GROUPS = [
   { id: 'isquios', label: 'Isquios', short: 'Isquios' },
   { id: 'gluteos', label: 'Glúteos', short: 'Glúteos' },
   { id: 'gemelos', label: 'Gemelos', short: 'Gemelos' },
-  { id: 'core', label: 'Core', short: 'Core' },
+  { id: 'core', label: 'Abdominales', short: 'Abs' },
   { id: 'antebrazos', label: 'Antebrazos', short: 'Antebr.' },
   { id: 'fullbody', label: 'Fullbody', short: 'Full' }
 ];
 
 export const MUSCLE_LABELS = Object.fromEntries(MUSCLE_GROUPS.map(m => [m.id, m.label]));
+
+export const SUB_REGIONS = {
+  pecho: [
+    { id: 'pecho_superior', label: 'Superior', fullLabel: 'Pecho Superior' },
+    { id: 'pecho_medio', label: 'Medio', fullLabel: 'Pecho Medio' },
+    { id: 'pecho_inferior', label: 'Inferior', fullLabel: 'Pecho Inferior' }
+  ],
+  espalda: [
+    { id: 'espalda_dorsales', label: 'Dorsales', fullLabel: 'Dorsales' },
+    { id: 'espalda_media', label: 'Media / Trap.', fullLabel: 'Espalda Media y Trapecio' },
+    { id: 'espalda_lumbar', label: 'Lumbar', fullLabel: 'Espalda Baja / Lumbar' }
+  ],
+  core: [
+    { id: 'core_superior', label: 'Superior', fullLabel: 'Abdomen Superior' },
+    { id: 'core_inferior', label: 'Inferior', fullLabel: 'Abdomen Inferior' },
+    { id: 'core_oblicuos', label: 'Oblicuos', fullLabel: 'Oblicuos' }
+  ]
+};
+
+export const SUB_REGION_LABELS = Object.fromEntries(
+  Object.values(SUB_REGIONS).flat().map(r => [r.id, r.fullLabel])
+);
+
+export const SUB_REGION_SHORT = Object.fromEntries(
+  Object.values(SUB_REGIONS).flat().map(r => [r.id, r.label])
+);
+
+function inferSubRegion(primary, pattern, id) {
+  const p = String(pattern || '').toLowerCase();
+  const k = String(id || '').toLowerCase();
+
+  if (primary === 'pecho') {
+    if (p.includes('incline') || k.includes('baja_alta') || k.includes('flexiones_declinadas')) {
+      return 'pecho_superior';
+    }
+    if (p.includes('decline') || k.includes('alta_baja') || k.includes('fondos_') || k.includes('flexiones_inclinadas')) {
+      return 'pecho_inferior';
+    }
+    return 'pecho_medio';
+  }
+
+  if (primary === 'espalda') {
+    if (p.includes('deadlift') || p.includes('back_extension') || p.includes('back_iso') || k.includes('lumbar') || k.includes('hiperextension')) {
+      return 'espalda_lumbar';
+    }
+    if (p.includes('pull_vertical') || p.includes('pullover_lat') || p.includes('pull_iso') || p.includes('row_unilateral') || p.includes('row_kroc') || p.includes('row_cable_uni') || p.includes('row_high_machine') || p.includes('row_low_lat')) {
+      return 'espalda_dorsales';
+    }
+    return 'espalda_media';
+  }
+
+  if (primary === 'core') {
+    if (p.includes('lateral') || p.includes('rotation') || p.includes('oblicu') || p.includes('carry_') || p.includes('copenhagen') || k.includes('oblicu')) {
+      return 'core_oblicuos';
+    }
+    if (p.includes('flexion_lower') || p.includes('hanging') || p.includes('captains_chair') || p.includes('flexion_full') || p.includes('flutter') || p.includes('plank_dynamic') || k.includes('piernas')) {
+      return 'core_inferior';
+    }
+    return 'core_superior';
+  }
+
+  return null;
+}
 
 export const EQUIPMENT_LABELS = {
   barra: 'Barra',
@@ -98,6 +162,7 @@ function ex(
     id,
     name,
     primary,
+    region: inferSubRegion(primary, pattern, id),
     secondary,
     location,
     equipment,
@@ -620,10 +685,10 @@ export const EXERCISES = [
   ex('peso_muerto_rumano_mancuernas', 'Peso Muerto Rumano con Mancuernas', 'isquios', ['gluteos', 'espalda'], 'ambos', ['mancuernas'], 'compound', 'hinge_rdl', 'standard', 4, '8-12 reps', 105,
     'Mancuernas pegadas a las piernas, espalda neutra y empuje de cadera al frente al subir.',
     'En casa bajá en 3 segundos y hacé pausa de 1s en máximo estiramiento.'),
-  ex('curl_femoral_acostado', 'Curl Femoral Acostado en Máquina', 'isquios', ['gemelos'], 'gym', ['maquina'], 'isolation', 'leg_curl_lying', 'standard', 3, '10-12 reps', 90,
+  ex('curl_femoral_acostado', 'Camilla de Isquios (Curl Femoral Acostado)', 'isquios', ['gemelos'], 'gym', ['maquina'], 'isolation', 'leg_curl_lying', 'standard', 3, '10-12 reps', 90,
     'Pegá la pelvis firme contra el banco sin despegar glúteos al flexionar y sostené 1s arriba.',
     'Bajá lento en 3s manteniendo los tobillos neutros.'),
-  ex('curl_femoral_sentado', 'Curl Femoral Sentado en Máquina', 'isquios', ['gemelos'], 'gym', ['maquina'], 'isolation', 'leg_curl_seated', 'standard', 4, '10-12 reps', 90,
+  ex('curl_femoral_sentado', 'Sillón de Isquios (Curl Femoral Sentado)', 'isquios', ['gemelos'], 'gym', ['maquina'], 'isolation', 'leg_curl_seated', 'standard', 4, '10-12 reps', 90,
     'Ajustá firme el rodillo sobre los muslos para trabajar los isquios en posición elongada.',
     'Excelente evidencia hipertrófica por el estiramiento inicial en cadera.'),
   ex('curl_femoral_unilateral_pie', 'Curl Femoral a Una Pierna de Pie', 'isquios', [], 'gym', ['maquina'], 'isolation', 'leg_curl_uni', 'standard', 3, '10-12/lado', 60,
@@ -696,7 +761,7 @@ export const EXERCISES = [
   ex('patada_gluteo_polea', 'Patada de Glúteo en Polea Baja', 'gluteos', ['isquios'], 'gym', ['polea'], 'isolation', 'glute_kickback', 'standard', 3, '12-15/lado', 60,
     'Con tobillera y torso apenas inclinado, extendé la cadera atrás sin arquear la espalda baja.',
     'Frená en el punto donde el glúteo se contrae al máximo sin compensar lumbar.'),
-  ex('abduccion_cadera_maquina', 'Abducción de Cadera en Máquina', 'gluteos', [], 'gym', ['maquina'], 'isolation', 'hip_abduction', 'dropset', 3, '15-20 + drop', 60,
+  ex('abduccion_cadera_maquina', 'Abductores en Máquina (Glúteo Medio)', 'gluteos', [], 'gym', ['maquina'], 'isolation', 'hip_abduction', 'dropset', 3, '15-20 + drop', 60,
     'Empujá las rodillas hacia afuera abriendo controlado y frená el cierre en 2 segundos.',
     'Hacé un dropset al final para llevar el glúteo medio al fallo.'),
   ex('pull_through_polea', 'Pull-Through en Polea Baja', 'gluteos', ['isquios'], 'gym', ['polea'], 'secondary', 'hinge_pullthrough', 'standard', 3, '12-15 reps', 75,
@@ -1030,7 +1095,7 @@ export const EXERCISES = [
   ex('sentadilla_v_squat', 'Sentadilla V-Squat en Máquina', 'cuadriceps', ['gluteos'], 'gym', ['maquina'], 'compound', 'squat_vsquat', 'standard', 4, '8-10 reps', 120,
     'Hombros calzados en los pads, descendé profundo controlando la trayectoria en arco y subí sin trabar rodillas.',
     'Colocando los pies más abajo en la plataforma se enfatiza aún más el cuádriceps.'),
-  ex('aductores_maquina_sentado', 'Aducción de Cadera en Máquina', 'cuadriceps', ['gluteos'], 'gym', ['maquina'], 'isolation', 'hip_adduction', 'standard', 3, '12-15 reps', 60,
+  ex('aductores_maquina_sentado', 'Aductores en Máquina Sentado', 'cuadriceps', ['gluteos'], 'gym', ['maquina'], 'isolation', 'hip_adduction', 'standard', 3, '12-15 reps', 60,
     'Cerrá las piernas de forma controlada apretando 1 segundo y abrí lento en 3 segundos hasta estirar aductores.',
     'Aporta volumen al muslo interno y mejora la estabilidad en sentadilla.'),
   ex('prensa_inclinada_pies_bajos', 'Prensa 45° Pies Bajos y Juntos', 'cuadriceps', [], 'gym', ['maquina'], 'compound', 'leg_press_narrow', 'standard', 4, '10-12 reps', 120,
@@ -1078,7 +1143,71 @@ export const EXERCISES = [
     'Mantiene resistencia incluso en la parte superior del movimiento.'),
   ex('empuje_trineo_sled', 'Empuje de Trineo (Sled Push)', 'fullbody', ['cuadriceps', 'gluteos', 'gemelos', 'core'], 'gym', ['maquina', 'disco'], 'finisher', 'full_sled', 'isometric', 4, '25-40 seg', 90,
     'Brazos firmes, torso inclinado a 45 grados y pasos potentes empujando el trineo a ritmo constante.',
-    'Gran estímulo metabólico y de tren inferior sin daño excéntrico excesivo.')
+    'Gran estímulo metabólico y de tren inferior sin daño excéntrico excesivo.'),
+
+  // =========================================================================
+  // MÁQUINAS COMERCIALES ADICIONALES (+20 -> TOTAL 320)
+  // =========================================================================
+  ex('sillon_isquios_unilateral', 'Sillón de Isquios Unilateral en Máquina', 'isquios', ['gemelos'], 'gym', ['maquina'], 'isolation', 'leg_curl_seated_uni', 'standard', 3, '10-12/lado', 75,
+    'Trabá firme el muslo en el sillón de isquios y flexioná una pierna por vez controlando el retorno en 3s.',
+    'Corrige desbalances de fuerza entre pierna izquierda y derecha con máximo estiramiento.'),
+  ex('camilla_isquios_unilateral', 'Camilla de Isquios Unilateral', 'isquios', [], 'gym', ['maquina'], 'isolation', 'leg_curl_lying_uni', 'standard', 3, '10-12/lado', 60,
+    'Acostado boca abajo con cadera pegada al banco, flexioná una pierna hasta contracción pico 1s.',
+    'Evitá girar la cadera o levantar los glúteos al subir.'),
+  ex('abductores_maquina_pausa', 'Abductores en Máquina con Pausa Isométrica', 'gluteos', [], 'gym', ['maquina'], 'isolation', 'hip_abduction_pause', 'standard', 3, '12-15 reps', 60,
+    'Abrí las piernas al máximo, sostené 2 segundos de pausa en apertura total y cerrá en 3 segundos.',
+    'Aumenta la activación del glúteo medio sin necesidad de cargas excesivas.'),
+  ex('abductores_maquina_pie', 'Abductores de Pie en Máquina', 'gluteos', ['core'], 'gym', ['maquina'], 'isolation', 'hip_abduction_stand', 'standard', 3, '12-15/lado', 60,
+    'Apoyá el rodillo por fuera del muslo y abrí la pierna lateralmente manteniendo el torso quieto.',
+    'Gran alternativa de pie cuando la máquina sentada está ocupada.'),
+  ex('aductores_maquina_dropset', 'Aductores en Máquina Dropset', 'cuadriceps', ['gluteos'], 'gym', ['maquina'], 'finisher', 'hip_adduction_drop', 'dropset', 3, '12-15 + drop', 60,
+    'Cerrá las piernas con pausa de 1s en el centro; al terminar la serie bajá dos placas y sacá 10 reps extra.',
+    'Controlá el estiramiento al abrir para cuidar los aductores.'),
+  ex('prensa_vertical_maquina', 'Prensa Vertical en Máquina', 'cuadriceps', ['gluteos', 'isquios'], 'gym', ['maquina'], 'compound', 'leg_press_vertical', 'standard', 4, '8-12 reps', 120,
+    'Acostado debajo de la plataforma vertical, bajá profundo sin despegar la lumbar y empujá constante.',
+    'Genera un estímulo intenso en cuádriceps y glúteos con menos discos que la prensa 45.'),
+  ex('glute_builder_maquina', 'Glute Builder / Hip Thrust Guiado en Máquina', 'gluteos', ['isquios'], 'gym', ['maquina'], 'compound', 'hip_thrust_builder', 'standard', 4, '8-12 reps', 105,
+    'Ajustá el cinturón firme sobre la pelvis, empujá desde talones y apretá glúteos 1s en el bloqueo.',
+    'Armado inmediato y trayectoria óptima para sobrecarga progresiva.'),
+  ex('press_declinado_convergente', 'Press Declinado Convergente (Hammer)', 'pecho', ['triceps'], 'gym', ['maquina'], 'compound', 'push_decline_conv', 'standard', 4, '8-10 reps', 120,
+    'Empujá hacia abajo y al centro siguiendo la convergencia de la máquina para aislar el pecho inferior.',
+    'Permite cargar pesado sin la incomodidad del banco declinado libre.'),
+  ex('press_inclinado_agarre_neutro_maquina', 'Press Inclinado en Máquina Agarre Neutro', 'pecho', ['hombros', 'triceps'], 'gym', ['maquina'], 'compound', 'push_incline_neutral', 'standard', 3, '10-12 reps', 105,
+    'Usá los agarres verticales/neutros manteniendo codos contenidos y empujando hacia el pecho superior.',
+    'Muy amigable con hombros sensibles y excelente reclutamiento clavicular.'),
+  ex('cruces_maquina_guiada', 'Aperturas en Máquina de Brazos Articulados (Fly)', 'pecho', ['hombros'], 'gym', ['maquina'], 'isolation', 'fly_articulated', 'standard', 3, '12-15 reps', 75,
+    'Brazos semiflexionados y espalda apoyada, cerrá en arco suave apretando el pecho medio.',
+    'A diferencia de la polea libre, mantiene el torso bloqueado para cero impulso.'),
+  ex('jalon_convergente_maquina', 'Jalón Convergente en Máquina (Pulldown Hammer)', 'espalda', ['biceps'], 'gym', ['maquina'], 'compound', 'pull_vertical_conv', 'standard', 4, '8-10 reps', 120,
+    'Trabá las rodillas y tirá las palancas hacia abajo y hacia atrás buscando la cadera para máxima amplitud dorsal.',
+    'Podés alternar brazos al final de la serie para exprimir el dorsal.'),
+  ex('remo_bajo_maquina_hammer', 'Remo Bajo en Máquina (Low Row Hammer)', 'espalda', ['biceps'], 'gym', ['maquina'], 'compound', 'row_low_lat', 'standard', 4, '8-12 reps', 105,
+    'Tirando desde abajo con codos pegados al cuerpo, llevá las manos hacia el abdomen enfocando dorsal bajo.',
+    'Hacé pausa de 1s atrás y dejá estirar completamente adelante.'),
+  ex('extension_lumbar_maquina_sentado', 'Extensión Lumbar en Máquina Sentado', 'espalda', ['gluteos'], 'gym', ['maquina'], 'isolation', 'back_extension_machine', 'standard', 3, '12-15 reps', 75,
+    'Rodillo sobre espalda alta y cadera firme, extendé el torso hacia atrás hasta línea neutra sin golpear atrás.',
+    'Fortalece directamente los erectores espinales con carga graduable.'),
+  ex('remo_dorsal_unilateral_maquina', 'Remo Dorsal Unilateral en Máquina (Dorian)', 'espalda', ['biceps'], 'gym', ['maquina'], 'compound', 'row_unilateral', 'standard', 3, '10-12/lado', 90,
+    'De costado al respaldo, tirá a un brazo llevando el codo hacia el bolsillo trasero.',
+    'Gran sensación de acortamiento del dorsal ancho.'),
+  ex('elevaciones_laterales_pad_maquina', 'Elevaciones Laterales en Máquina de Rodillos', 'hombros', [], 'gym', ['maquina'], 'isolation', 'lateral_raise_pad', 'standard', 4, '12-15 reps', 60,
+    'Empujá los rodillos con los codos flexionados a 90 grados manteniendo trapecios relajados.',
+    'Aísla el deltoides lateral eliminando la tensión en antebrazos y muñecas.'),
+  ex('press_hombros_neutro_maquina', 'Press de Hombros en Máquina Agarre Neutro', 'hombros', ['triceps'], 'gym', ['maquina'], 'compound', 'ohp_neutral_machine', 'standard', 4, '8-12 reps', 105,
+    'Agarre paralelo al ancho de hombros, empujá recto arriba controlando la bajada hasta la altura de las orejas.',
+    'Posición articular más cómoda para prevenir molestias de hombro.'),
+  ex('scott_unilateral_maquina', 'Banco Scott Unilateral en Máquina', 'biceps', ['antebrazos'], 'gym', ['maquina'], 'isolation', 'curl_preacher_uni', 'standard', 3, '10-12/lado', 60,
+    'Apoyá un solo brazo firme en el predicador de la máquina y flexioná completo con control excéntrico.',
+    'Excelente para emparejar fuerza y pico entre ambos bíceps.'),
+  ex('extension_triceps_overhead_maquina', 'Extensión de Tríceps Sobre Cabeza en Máquina', 'triceps', [], 'gym', ['maquina'], 'isolation', 'triceps_overhead_machine', 'standard', 3, '10-12 reps', 75,
+    'Espalda apoyada y codos apuntando arriba, extendé los brazos completo estirando profundo la cabeza larga.',
+    'Permite cargar más cómodo que la mancuerna libre sobre cabeza.'),
+  ex('silla_romana_oblicuos', 'Elevación de Rodillas Oblicuos en Silla Romana', 'core', ['cuadriceps'], 'gym', ['maquina'], 'secondary', 'oblicuos_captains_chair', 'standard', 3, '12-15/lado', 60,
+    'En silla romana, elevá las rodillas girando la pelvis de forma controlada hacia cada costado alternando.',
+    'Controlá la bajada para evitar balancearte.'),
+  ex('crunch_inferior_banco_declinado', 'Elevación de Piernas en Banco Declinado', 'core', ['cuadriceps'], 'gym', ['banco', 'peso_corporal'], 'secondary', 'flexion_lower_decline', 'standard', 3, '10-15 reps', 60,
+    'Sujetado de la parte alta del banco declinado, subí las piernas enrollando la pelvis hacia el pecho.',
+    'Aumenta la inclinación del banco para progresar en abdomen inferior.')
 ];
 
 export const EXERCISES_BY_ID = Object.fromEntries(EXERCISES.map(item => [item.id, item]));

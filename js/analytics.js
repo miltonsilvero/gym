@@ -1,11 +1,19 @@
 /**
- * Motor de analíticas, PRs (1RM Epley), Mapa de Calor Muscular y gráficas SVG mobile-first.
- * Sin dependencias externas para funcionar 100% offline y sin desbordes horizontales en 390px.
+ * Motor de analíticas, PRs (1RM Epley), sub-secciones musculares (Pecho/Espalda/Abs),
+ * Mapa de Calor, gráficas SVG mobile-first y Radar entretenido de Amigos.
  */
-import { EXERCISES_BY_ID, MUSCLE_GROUPS, MUSCLE_LABELS, resolveExerciseId } from '../data/exercises.js';
+import {
+  EXERCISES_BY_ID,
+  MUSCLE_GROUPS,
+  MUSCLE_LABELS,
+  SUB_REGIONS,
+  SUB_REGION_LABELS,
+  resolveExerciseId
+} from '../data/exercises.js';
 import { HEATMAP_LEGEND, renderHeatmapSVG } from './svg.js';
 
 const HEATMAP_MUSCLES = MUSCLE_GROUPS.map(m => m.id).filter(id => id !== 'fullbody');
+const ALL_SUB_REGION_IDS = Object.values(SUB_REGIONS).flat().map(r => r.id);
 
 export function calcEpley1RM(weight, reps) {
   const w = Number(weight) || 0;
@@ -15,9 +23,6 @@ export function calcEpley1RM(weight, reps) {
   return Math.round(w * (1 + r / 30) * 10) / 10;
 }
 
-/**
- * Calcula todos los PRs históricos por ejercicio.
- */
 export function computeAllPRs(history = []) {
   const map = {};
   (history || []).forEach(sess => {
@@ -35,6 +40,7 @@ export function computeAllPRs(history = []) {
           libId: resolvedId || null,
           name: lib ? lib.name : ex.name,
           primary: lib ? lib.primary : (ex.primary || 'pecho'),
+          region: lib?.region || null,
           muscle: lib ? (MUSCLE_LABELS[lib.primary] || 'General') : (ex.muscle || 'General'),
           bestWeight: 0,
           bestWeightReps: 0,
@@ -71,9 +77,6 @@ export function computeAllPRs(history = []) {
     .sort((a, b) => b.est1RM - a.est1RM);
 }
 
-/**
- * Filtra sesiones por rango temporal ('7', '30', '90', 'all').
- */
 export function filterByRange(items, rangeKey, dateGetter = item => item.date) {
   if (!rangeKey || rangeKey === 'all') return [...(items || [])];
   const days = parseInt(rangeKey, 10);
@@ -107,15 +110,12 @@ export function formatDaysAgo(days) {
 }
 
 /**
- * Calcula métricas musculares para el Mapa de Calor y la Distribución de Volumen:
- * - Series efectivas: 1.0 al músculo principal y 0.5 a cada músculo secundario
- * - Frecuencia: sesiones distintas entrenadas
- * - Última vez entrenado (evaluado sobre todo el historial)
- * - Ejercicios más realizados por músculo en el período
+ * Métricas musculares por grupo y por sub-sección (Pecho, Espalda, Abdominales).
  */
 export function computeMuscleMetrics(allHistory = [], rangeKey = '30') {
   const ranged = filterByRange(allHistory, rangeKey);
   const stats = {};
+  const regionStats = {};
 
   HEATMAP_MUSCLES.forEach(m => {
     stats[m] = {
@@ -125,33 +125,50 @@ export function computeMuscleMetrics(allHistory = [], rangeKey = '30') {
       frequency: 0,
       lastDate: null,
       daysSince: null,
-      exerciseCounts: {}
+      exerciseCounts: {},
+      regions: null
     };
   });
 
-  // 1) Última vez entrenado (en todo el historial)
+  ALL_SUB_REGION_IDS.forEach(rid => {
+    regionStats[rid] = {
+      id: rid,
+      label: SUB_REGION_LABELS[rid] || rid,
+      effectiveSets: 0,
+      frequency: 0,
+      lastDate: null,
+      daysSince: null
+    };
+  });
+
+  // 1) Última vez entrenado (todo el historial)
   (allHistory || []).forEach(sess => {
     const dStr = String(sess.date || '').slice(0, 10);
     (sess.exercises || []).forEach(ex => {
       const lib = EXERCISES_BY_ID[resolveExerciseId(ex.libId)];
       if (!lib) return;
-      const setsLen = (ex.sets || []).length;
-      if (setsLen === 0) return;
+      if ((ex.sets || []).length === 0) return;
 
       const touch = m => {
         if (!stats[m]) return;
-        if (!stats[m].lastDate || dStr > stats[m].lastDate) {
-          stats[m].lastDate = dStr;
-        }
+        if (!stats[m].lastDate || dStr > stats[m].lastDate) stats[m].lastDate = dStr;
       };
       if (lib.primary !== 'fullbody') touch(lib.primary);
       (lib.secondary || []).forEach(touch);
+
+      if (lib.region && regionStats[lib.region]) {
+        if (!regionStats[lib.region].lastDate || dStr > regionStats[lib.region].lastDate) {
+          regionStats[lib.region].lastDate = dStr;
+        }
+      }
     });
   });
 
   // 2) Series efectivas, frecuencia y top ejercicios dentro del rango
   ranged.forEach(sess => {
-    const touchedInSession = new Set();
+    const touchedMuscles = new Set();
+    const touchedRegions = new Set();
+
     (sess.exercises || []).forEach(ex => {
       const lib = EXERCISES_BY_ID[resolveExerciseId(ex.libId)];
       if (!lib) return;
@@ -160,23 +177,32 @@ export function computeMuscleMetrics(allHistory = [], rangeKey = '30') {
 
       if (lib.primary !== 'fullbody' && stats[lib.primary]) {
         stats[lib.primary].effectiveSets += setsCount * 1.0;
-        touchedInSession.add(lib.primary);
+        touchedMuscles.add(lib.primary);
         stats[lib.primary].exerciseCounts[lib.name] = (stats[lib.primary].exerciseCounts[lib.name] || 0) + setsCount;
+      }
+
+      if (lib.region && regionStats[lib.region]) {
+        regionStats[lib.region].effectiveSets += setsCount * 1.0;
+        touchedRegions.add(lib.region);
       }
 
       (lib.secondary || []).forEach(sec => {
         if (!stats[sec]) return;
         stats[sec].effectiveSets += setsCount * 0.5;
-        touchedInSession.add(sec);
+        touchedMuscles.add(sec);
         if (lib.primary === 'fullbody') {
           stats[sec].exerciseCounts[lib.name] = (stats[sec].exerciseCounts[lib.name] || 0) + setsCount;
         }
       });
     });
 
-    touchedInSession.forEach(m => {
-      stats[m].frequency += 1;
-    });
+    touchedMuscles.forEach(m => { stats[m].frequency += 1; });
+    touchedRegions.forEach(r => { regionStats[r].frequency += 1; });
+  });
+
+  ALL_SUB_REGION_IDS.forEach(rid => {
+    regionStats[rid].effectiveSets = Math.round(regionStats[rid].effectiveSets * 10) / 10;
+    regionStats[rid].daysSince = daysBetweenDates(regionStats[rid].lastDate);
   });
 
   const staleMuscles = [];
@@ -191,6 +217,13 @@ export function computeMuscleMetrics(allHistory = [], rangeKey = '30') {
       .slice(0, 3)
       .map(([name, sets]) => ({ name, sets }));
 
+    if (SUB_REGIONS[m]) {
+      st.regions = SUB_REGIONS[m].map(def => ({
+        ...def,
+        ...(regionStats[def.id] || { effectiveSets: 0, frequency: 0, daysSince: null })
+      }));
+    }
+
     if (hasAnyHistory && (st.daysSince === null || st.daysSince >= 10)) {
       staleMuscles.push({
         id: m,
@@ -201,12 +234,9 @@ export function computeMuscleMetrics(allHistory = [], rangeKey = '30') {
     }
   });
 
-  return { stats, staleMuscles };
+  return { stats, regionStats, staleMuscles };
 }
 
-/**
- * Calcula consistencia, racha y cuadrícula tipo contribution heatmap (últimas 5 semanas = 35 días).
- */
 export function computeConsistency(history = []) {
   const byDate = {};
   (history || []).forEach(s => {
@@ -218,15 +248,12 @@ export function computeConsistency(history = []) {
     byDate[key].sets += s.completedSets || 0;
   });
 
-  // Calcular racha actual por días con tolerancia de descanso (semanas consecutivas con >=1 sesión)
-  // y también racha de días consecutivos si entrenó hoy/ayer
   const today = new Date();
   today.setHours(12, 0, 0, 0);
-
-  // Cuadrícula de 35 días terminando hoy (alineada a lunes-domingo en 5 filas de 7)
-  const dayOfWeek = (today.getDay() + 6) % 7; // 0=Lun .. 6=Dom
+  const dayOfWeek = (today.getDay() + 6) % 7;
   const gridEnd = new Date(today);
   gridEnd.setDate(today.getDate() + (6 - dayOfWeek));
+
   const cells = [];
   for (let i = 34; i >= 0; i--) {
     const d = new Date(gridEnd);
@@ -251,13 +278,11 @@ export function computeConsistency(history = []) {
     });
   }
 
-  // Sesiones en la semana actual (Lun a Hoy)
   const startOfWeek = new Date(today);
   startOfWeek.setDate(today.getDate() - dayOfWeek);
   const startWeekKey = startOfWeek.toISOString().slice(0, 10);
   const thisWeekCount = (history || []).filter(s => String(s.date || '').slice(0, 10) >= startWeekKey).length;
 
-  // Racha semanal consecutiva (cuántas semanas seguidas entrenó al menos 1 vez)
   let weekStreak = 0;
   for (let w = 0; w < 52; w++) {
     const wStart = new Date(startOfWeek);
@@ -270,35 +295,34 @@ export function computeConsistency(history = []) {
       const k = String(s.date || '').slice(0, 10);
       return k >= sKey && k <= eKey;
     });
-    if (hasSess) {
-      weekStreak += 1;
-    } else if (w === 0) {
-      // Si todavía no entrenó esta semana, no cortar la racha hasta revisar la semana anterior
-      continue;
-    } else {
-      break;
-    }
+    if (hasSess) weekStreak += 1;
+    else if (w === 0) continue;
+    else break;
   }
 
-  // Promedio sesiones/semana en últimas 4 semanas
   const cutoff28 = new Date(today);
   cutoff28.setDate(today.getDate() - 27);
   const c28Key = cutoff28.toISOString().slice(0, 10);
   const last28Count = (history || []).filter(s => String(s.date || '').slice(0, 10) >= c28Key).length;
   const avgPerWeek = Math.round((last28Count / 4) * 10) / 10;
 
+  // Días desde última sesión
+  let lastSessionDate = null;
+  (history || []).forEach(s => {
+    const dStr = String(s.date || '').slice(0, 10);
+    if (dStr && (!lastSessionDate || dStr > lastSessionDate)) lastSessionDate = dStr;
+  });
+
   return {
     cells,
     thisWeekCount,
     weekStreak,
     avgPerWeek,
-    totalSessions: (history || []).length
+    totalSessions: (history || []).length,
+    daysSinceLastSession: daysBetweenDates(lastSessionDate)
   };
 }
 
-/**
- * Agrupa volumen semanal (kg y series) separando Gym vs Casa.
- */
 export function computeWeeklyVolume(history = [], rangeKey = '30') {
   const numWeeks = rangeKey === '7' ? 4 : (rangeKey === '30' ? 6 : (rangeKey === '90' ? 10 : 12));
   const today = new Date();
@@ -313,13 +337,10 @@ export function computeWeeklyVolume(history = [], rangeKey = '30') {
     start.setDate(thisMonday.getDate() - i * 7);
     const end = new Date(start);
     end.setDate(start.getDate() + 6);
-    const startKey = start.toISOString().slice(0, 10);
-    const endKey = end.toISOString().slice(0, 10);
-    const label = `${start.getDate()}/${start.getMonth() + 1}`;
     weeks.push({
-      startKey,
-      endKey,
-      label,
+      startKey: start.toISOString().slice(0, 10),
+      endKey: end.toISOString().slice(0, 10),
+      label: `${start.getDate()}/${start.getMonth() + 1}`,
       gymKg: 0,
       casaKg: 0,
       gymSets: 0,
@@ -331,8 +352,7 @@ export function computeWeeklyVolume(history = [], rangeKey = '30') {
     const dKey = String(s.date || '').slice(0, 10);
     const bucket = weeks.find(w => dKey >= w.startKey && dKey <= w.endKey);
     if (!bucket) return;
-    const isCasa = s.env === 'casa';
-    if (isCasa) {
+    if (s.env === 'casa') {
       bucket.casaKg += Number(s.totalVolume) || 0;
       bucket.casaSets += Number(s.completedSets) || 0;
     } else {
@@ -344,9 +364,6 @@ export function computeWeeklyVolume(history = [], rangeKey = '30') {
   return weeks;
 }
 
-/**
- * Obtiene lista de ejercicios con registros numéricos de peso ordenados por cantidad de sesiones.
- */
 export function getTrackedExercises(history = []) {
   const counts = {};
   (history || []).forEach(sess => {
@@ -356,9 +373,7 @@ export function getTrackedExercises(history = []) {
       if (ex.isTimed || lib?.modality === 'isometric') return;
       const hasWeight = (ex.sets || []).some(s => (parseFloat(s.weight) || 0) > 0 && (parseFloat(s.reps) || 0) > 0);
       if (!hasWeight) return;
-      if (!counts[id]) {
-        counts[id] = { id, name: lib ? lib.name : ex.name, sessions: 0 };
-      }
+      if (!counts[id]) counts[id] = { id, name: lib ? lib.name : ex.name, sessions: 0 };
       counts[id].sessions += 1;
     });
   });
@@ -366,9 +381,6 @@ export function getTrackedExercises(history = []) {
   return Object.values(counts).sort((a, b) => b.sessions - a.sessions);
 }
 
-/**
- * Evolución de fuerza (1RM Epley y Peso Máximo) para un ejercicio específico.
- */
 export function computeExerciseProgression(history = [], exerciseId, rangeKey = 'all') {
   const ranged = filterByRange(history, rangeKey);
   const points = [];
@@ -389,37 +401,24 @@ export function computeExerciseProgression(history = [], exerciseId, rangeKey = 
         if (rm > max1RM) max1RM = rm;
       });
     });
-    if (maxW > 0) {
-      points.push({ date: dateKey, maxWeight: maxW, est1RM: max1RM });
-    }
+    if (maxW > 0) points.push({ date: dateKey, maxWeight: maxW, est1RM: max1RM });
   });
 
   return points;
 }
 
-/**
- * Calcula serie de peso corporal + promedio móvil semanal (7 días).
- */
 export function computeWeightSeries(weights = [], rangeKey = 'all') {
   const sortedAll = [...(weights || [])].sort((a, b) => String(a.date).localeCompare(String(b.date)));
-  // Calcular promedio móvil de 7 días sobre todo el historial para no cortar el inicio del rango
   const withAvg = sortedAll.map((entry, idx) => {
     const curMs = new Date(entry.date + 'T12:00:00').getTime();
     const windowVals = [];
     for (let j = idx; j >= 0; j--) {
       const prevMs = new Date(sortedAll[j].date + 'T12:00:00').getTime();
-      if (curMs - prevMs <= 6 * 86400000) {
-        windowVals.push(Number(sortedAll[j].kg));
-      } else {
-        break;
-      }
+      if (curMs - prevMs <= 6 * 86400000) windowVals.push(Number(sortedAll[j].kg));
+      else break;
     }
     const avg = windowVals.reduce((acc, v) => acc + v, 0) / Math.max(1, windowVals.length);
-    return {
-      ...entry,
-      kg: Number(entry.kg),
-      movingAvg: Math.round(avg * 10) / 10
-    };
+    return { ...entry, kg: Number(entry.kg), movingAvg: Math.round(avg * 10) / 10 };
   });
 
   const ranged = filterByRange(withAvg, rangeKey, w => w.date);
@@ -430,11 +429,11 @@ export function computeWeightSeries(weights = [], rangeKey = 'all') {
 }
 
 /* ============================================================================
-   RENDERIZADORES SVG MOBILE-FIRST (viewBox responsivo, 0 desborde en 390px)
+   RENDERIZADORES SVG MOBILE-FIRST
    ============================================================================ */
-
 export function renderHeatmapPanelHTML({
   stats,
+  regionStats = {},
   staleMuscles,
   metric = 'sets',
   selectedMuscle = null
@@ -447,10 +446,20 @@ export function renderHeatmapPanelHTML({
     if (v > maxValue) maxValue = v;
   });
 
+  const regionValues = {};
+  let maxRegionValue = 0;
+  Object.values(regionStats).forEach(r => {
+    const v = metric === 'freq' ? r.frequency : r.effectiveSets;
+    regionValues[r.id] = v;
+    if (v > maxRegionValue) maxRegionValue = v;
+  });
+
   const staleSet = new Set(staleMuscles.map(s => s.id));
   const svgHTML = renderHeatmapSVG({
     valuesByMuscle,
+    regionValues,
     maxValue,
+    maxRegionValue,
     selectedMuscle,
     staleSet,
     metricLabel: metric === 'freq' ? 'sesiones' : 'series efectivas'
@@ -465,7 +474,7 @@ export function renderHeatmapPanelHTML({
 
   let detailHTML = `
     <div class="hm-detail-empty">
-      Tocá cualquier grupo muscular en el esquema para ver series efectivas, frecuencia y ejercicios más hechos.
+      Tocá cualquier grupo muscular en el esquema para ver series efectivas, sub-secciones y ejercicios más realizados.
     </div>
   `;
 
@@ -474,6 +483,19 @@ export function renderHeatmapPanelHTML({
     const topHTML = st.topExercises.length
       ? st.topExercises.map(t => `<span class="hm-top-chip">${escapeHTML(t.name)} <strong class="tabular">(${t.sets}s)</strong></span>`).join('')
       : '<span class="muted-text">Sin ejercicios registrados en este período.</span>';
+
+    const subRegionsHTML = st.regions
+      ? `
+        <div class="subregion-mini-grid">
+          ${st.regions.map(r => `
+            <div class="stat-tile">
+              <div class="stat-tile-label">${escapeHTML(r.label)}</div>
+              <div class="stat-tile-val tabular" style="font-size:14px;">${metric === 'freq' ? `${r.frequency} ses.` : `${r.effectiveSets} s`}</div>
+            </div>
+          `).join('')}
+        </div>
+      `
+      : '';
 
     detailHTML = `
       <div class="hm-detail-card">
@@ -497,6 +519,7 @@ export function renderHeatmapPanelHTML({
             <div class="stat-tile-val" style="font-size:12.5px;">${st.lastDate ? st.lastDate.slice(5) : '-'}</div>
           </div>
         </div>
+        ${subRegionsHTML}
         <div class="hm-top-wrap">
           <div class="hm-top-title">Más realizados en el período</div>
           <div class="hm-top-list">${topHTML}</div>
@@ -697,6 +720,10 @@ export function renderWeightChartSVG(series) {
   `;
 }
 
+/**
+ * Distribución de volumen por grupo muscular con desglose por secciones
+ * para Pecho (Superior/Medio/Inferior), Espalda (Dorsales/Media/Lumbar) y Abdominales (Superior/Inferior/Oblicuos).
+ */
 export function renderMuscleDistributionHTML(stats) {
   const rows = Object.values(stats)
     .sort((a, b) => b.effectiveSets - a.effectiveSets);
@@ -704,12 +731,36 @@ export function renderMuscleDistributionHTML(stats) {
   const hasAny = rows.some(r => r.effectiveSets > 0);
 
   if (!hasAny) {
-    return `<div class="chart-empty">Completá sesiones para ver el balance de series efectivas por grupo muscular.</div>`;
+    return `<div class="chart-empty">Completá sesiones para ver el balance de series efectivas por grupo y sección muscular.</div>`;
   }
 
   return rows.map(r => {
     const pct = Math.round((r.effectiveSets / maxSets) * 100);
     const barColor = pct >= 75 ? '#3B82F6' : (pct >= 40 ? '#10B981' : (pct > 0 ? '#F59E0B' : '#242933'));
+
+    let subHTML = '';
+    if (r.regions && r.regions.length) {
+      const subMax = Math.max(1, ...r.regions.map(sr => sr.effectiveSets));
+      subHTML = `
+        <div class="dist-subregions">
+          ${r.regions.map(sr => {
+            const subPct = Math.round((sr.effectiveSets / subMax) * 100);
+            return `
+              <div class="dist-sub-item">
+                <div class="dist-sub-meta">
+                  <span>${escapeHTML(sr.label)}</span>
+                  <span class="tabular">${sr.effectiveSets}s</span>
+                </div>
+                <div class="dist-sub-track">
+                  <div class="dist-sub-fill" style="width:${sr.effectiveSets > 0 ? Math.max(8, subPct) : 0}%; background:${barColor};"></div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
     return `
       <div class="dist-row">
         <div class="dist-meta">
@@ -719,14 +770,15 @@ export function renderMuscleDistributionHTML(stats) {
         <div class="dist-track">
           <div class="dist-fill" style="width:${Math.max(r.effectiveSets > 0 ? 4 : 0, pct)}%; background:${barColor};"></div>
         </div>
+        ${subHTML}
       </div>
     `;
   }).join('');
 }
 
-/**
- * Resumen de rendimiento de un perfil para ranking y comparación entre amigos.
- */
+/* ============================================================================
+   AMIGOS: RESUMEN, COMPARACIÓN CARA A CARA Y RADAR ENTRETENIDO DE PIQUES
+   ============================================================================ */
 export function computeProfileSummary(profileMeta, profileState, rangeKey = '30') {
   const allHistory = profileState?.history || [];
   const ranged = filterByRange(allHistory, rangeKey);
@@ -737,7 +789,7 @@ export function computeProfileSummary(profileMeta, profileState, rangeKey = '30'
   const casaSessions = ranged.filter(s => s.env === 'casa').length;
 
   const cons = computeConsistency(allHistory);
-  const { stats } = computeMuscleMetrics(allHistory, rangeKey);
+  const { stats, regionStats } = computeMuscleMetrics(allHistory, rangeKey);
   const muscleList = Object.values(stats);
   const sortedDesc = [...muscleList].sort((a, b) => b.effectiveSets - a.effectiveSets);
   const sortedAsc = [...muscleList].sort((a, b) => a.effectiveSets - b.effectiveSets);
@@ -758,21 +810,19 @@ export function computeProfileSummary(profileMeta, profileState, rangeKey = '30'
     totalVolume: Math.round(totalVolume),
     weekStreak: cons.weekStreak,
     thisWeekCount: cons.thisWeekCount,
+    daysSinceLastSession: cons.daysSinceLastSession,
     muscleStats: stats,
+    regionStats,
     mostTrained,
     leastTrained,
     prs
   };
 }
 
-/**
- * Comparativa cara a cara entre dos perfiles (días, volumen, músculos y duelo de PRs).
- */
 export function computeFriendComparison(myMeta, myState, friendMeta, friendState, rangeKey = '30') {
   const me = computeProfileSummary(myMeta, myState, rangeKey);
   const friend = computeProfileSummary(friendMeta, friendState, rangeKey);
 
-  // Duelo de PRs: primero ejercicios compartidos, luego los mejores PRs de cada uno
   const myPrMap = new Map(me.prs.map(p => [p.libId || p.name, p]));
   const frPrMap = new Map(friend.prs.map(p => [p.libId || p.name, p]));
   const allKeys = new Set([...myPrMap.keys(), ...frPrMap.keys()]);
@@ -818,11 +868,178 @@ export function computeFriendComparison(myMeta, myState, friendMeta, friendState
     friendSets: friend.muscleStats[mId]?.effectiveSets || 0
   })).sort((a, b) => (b.mySets + b.friendSets) - (a.mySets + a.friendSets));
 
+  const sectionCompare = Object.values(SUB_REGIONS).flat().map(sr => ({
+    id: sr.id,
+    label: sr.fullLabel,
+    mySets: me.regionStats[sr.id]?.effectiveSets || 0,
+    friendSets: friend.regionStats[sr.id]?.effectiveSets || 0
+  })).filter(x => x.mySets > 0 || x.friendSets > 0);
+
   return {
     me,
     friend,
     prDuels: prDuels.slice(0, 12),
-    muscleCompare
+    muscleCompare,
+    sectionCompare
+  };
+}
+
+/**
+ * Genera el Radar del Grupo: novedades reales y chicanas amigables basadas en datos reales.
+ * Ejemplo: "Lucas hace 18 días que no entrena cuádriceps ni isquios."
+ */
+export function computeFriendsFeed(groupSummaries = [], rangeKey = '30') {
+  const items = [];
+  const periodLabel = rangeKey === '30' ? 'en los últimos 30 días' : 'en total';
+
+  if (groupSummaries.length === 0) return { items, shareText: '' };
+
+  // 1) Alertas de pierna y grupos olvidados por cada integrante
+  groupSummaries.forEach(({ summary: s }) => {
+    if (s.totalAllSessions === 0) {
+      items.push({
+        type: 'warn',
+        tag: 'Sin debut',
+        text: `${s.name} todavía no registró ningún entrenamiento.`
+      });
+      return;
+    }
+
+    const quadD = s.muscleStats.cuadriceps?.daysSince;
+    const isqD = s.muscleStats.isquios?.daysSince;
+    const quadMissing = quadD === null || quadD >= 10;
+    const isqMissing = isqD === null || isqD >= 10;
+
+    if (quadMissing && isqMissing) {
+      if (quadD !== null && isqD !== null) {
+        const minDays = Math.min(quadD, isqD);
+        items.push({
+          type: 'roast',
+          tag: 'Día de pierna',
+          text: `${s.name} hace ${minDays} días que no entrena cuádriceps ni isquios.`
+        });
+      } else {
+        const sesTxt = s.totalAllSessions === 1 ? '1 sesión guardada' : `${s.totalAllSessions} sesiones guardadas`;
+        items.push({
+          type: 'roast',
+          tag: 'Día de pierna',
+          text: `${s.name} tiene ${sesTxt} y todavía no entrenó cuádriceps ni isquios.`
+        });
+      }
+    } else {
+      // Buscar otros músculos olvidados (>=12 días) entre los grupos principales
+      const neglected = ['pecho', 'espalda', 'hombros', 'cuadriceps', 'isquios', 'gluteos', 'core', 'gemelos']
+        .map(id => s.muscleStats[id])
+        .filter(m => m && (m.daysSince === null || m.daysSince >= 12))
+        .sort((a, b) => (b.daysSince ?? 999) - (a.daysSince ?? 999));
+
+      if (neglected.length >= 2) {
+        const a = neglected[0];
+        const b = neglected[1];
+        if (a.daysSince !== null && b.daysSince !== null) {
+          items.push({
+            type: 'roast',
+            tag: 'Olvidados',
+            text: `${s.name} hace más de ${Math.min(a.daysSince, b.daysSince)} días que no entrena ${a.label.toLowerCase()} ni ${b.label.toLowerCase()}.`
+          });
+        } else {
+          items.push({
+            type: 'roast',
+            tag: 'Olvidados',
+            text: `${s.name} todavía tiene en cero ${a.label.toLowerCase()} y ${b.label.toLowerCase()}.`
+          });
+        }
+      } else if (neglected.length === 1) {
+        const a = neglected[0];
+        items.push({
+          type: 'roast',
+          tag: 'Olvidado',
+          text: a.daysSince !== null
+            ? `${s.name} lleva ${a.daysSince} días sin entrenar ${a.label.toLowerCase()}.`
+            : `${s.name} todavía no registró series de ${a.label.toLowerCase()}.`
+        });
+      }
+    }
+
+    // Sub-sección olvidada dentro de un músculo que SÍ entrena mucho
+    if ((s.muscleStats.pecho?.effectiveSets || 0) >= 6 && (s.regionStats.pecho_superior?.effectiveSets || 0) === 0) {
+      items.push({
+        type: 'info',
+        tag: 'Sección',
+        text: `${s.name} metió ${s.muscleStats.pecho.effectiveSets} series de pecho pero 0 de pecho superior.`
+      });
+    } else if ((s.muscleStats.espalda?.effectiveSets || 0) >= 6 && (s.regionStats.espalda_lumbar?.effectiveSets || 0) === 0) {
+      items.push({
+        type: 'info',
+        tag: 'Sección',
+        text: `${s.name} metió ${s.muscleStats.espalda.effectiveSets} series de espalda pero dejó la zona lumbar en cero.`
+      });
+    } else if ((s.muscleStats.core?.effectiveSets || 0) >= 6 && (s.regionStats.core_oblicuos?.effectiveSets || 0) === 0) {
+      items.push({
+        type: 'info',
+        tag: 'Sección',
+        text: `${s.name} entrenó abdominales pero todavía no hizo oblicuos.`
+      });
+    }
+
+    // Inactividad general
+    if (s.daysSinceLastSession !== null && s.daysSinceLastSession >= 7) {
+      items.push({
+        type: 'warn',
+        tag: 'Desaparecido',
+        text: `${s.name} hace ${s.daysSinceLastSession} días que no registra una sesión.`
+      });
+    }
+  });
+
+  // 2) Liderazgo, empates y rachas
+  if (groupSummaries.length >= 2) {
+    const first = groupSummaries[0].summary;
+    const second = groupSummaries[1].summary;
+    if (first.gymDays > 0 && first.gymDays === second.gymDays) {
+      const dTxt = first.gymDays === 1 ? '1 día entrenado' : `${first.gymDays} días entrenados`;
+      items.push({
+        type: 'leader',
+        tag: 'Empate',
+        text: `${first.name} y ${second.name} están empatados con ${dTxt} ${periodLabel}: el próximo entreno desempata.`
+      });
+    } else if (first.gymDays > 0) {
+      const diffDays = first.gymDays - second.gymDays;
+      const dTxt = first.gymDays === 1 ? '1 día entrenado' : `${first.gymDays} días entrenados`;
+      items.push({
+        type: 'leader',
+        tag: 'Puntero',
+        text: `${first.name} lidera el grupo con ${dTxt} ${periodLabel} (+${diffDays} sobre ${second.name}).`
+      });
+    }
+
+    // Especialista en volumen del grupo
+    const byVol = [...groupSummaries].sort((a, b) => b.summary.totalVolume - a.summary.totalVolume);
+    if (byVol[0].summary.totalVolume > 0 && byVol[0].summary.mostTrained) {
+      const top = byVol[0].summary;
+      items.push({
+        type: 'info',
+        tag: 'Foco fuerte',
+        text: `${top.name} movió ${top.totalVolume.toLocaleString('es-AR')} kg ${periodLabel}, con foco principal en ${top.mostTrained.label.toLowerCase()} (${top.mostTrained.effectiveSets}s).`
+      });
+    }
+  }
+
+  // Limitar a las 6 novedades más jugosas priorizando roasts y empates/punteros
+  const priority = { roast: 0, leader: 1, warn: 2, info: 3 };
+  items.sort((a, b) => (priority[a.type] ?? 9) - (priority[b.type] ?? 9));
+  const finalItems = items.slice(0, 6);
+
+  const shareLines = [
+    `Resumen del grupo (${rangeKey === '30' ? 'Últimos 30 días' : 'Histórico'}):`,
+    ...groupSummaries.map((g, i) => `#${i + 1} ${g.summary.name}: ${g.summary.gymDays} días · ${g.summary.totalSets} series · ${g.summary.totalVolume} kg`),
+    '',
+    ...finalItems.slice(0, 3).map(it => `- ${it.text}`)
+  ];
+
+  return {
+    items: finalItems,
+    shareText: shareLines.join('\n')
   };
 }
 

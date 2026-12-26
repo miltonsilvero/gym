@@ -10,6 +10,8 @@ import {
   MODALITY_META,
   MUSCLE_GROUPS,
   MUSCLE_LABELS,
+  SUB_REGION_LABELS,
+  SUB_REGION_SHORT,
   formatEquipmentList,
   getExerciseById,
   resolveExerciseId
@@ -50,6 +52,7 @@ import {
   computeConsistency,
   computeExerciseProgression,
   computeFriendComparison,
+  computeFriendsFeed,
   computeMuscleMetrics,
   computeProfileSummary,
   computeWeeklyVolume,
@@ -1158,6 +1161,9 @@ function renderTrainView() {
     const isoState = isoTimers[slot.slotId] || { remaining: isoSec, target: isoSec, running: false };
 
     const primaryName = MUSCLE_LABELS[ex.primary] || ex.primary;
+    const regionShort = ex.region ? SUB_REGION_SHORT[ex.region] : null;
+    const regionFull = ex.region ? SUB_REGION_LABELS[ex.region] : primaryName;
+    const muscleBadgeText = regionShort ? `${primaryName} · ${regionShort}` : primaryName;
     const secNames = (ex.secondary || []).map(k => MUSCLE_LABELS[k]).filter(Boolean).join(', ') || 'Ninguno';
 
     const setsHTML = sets.map((s, idx) => {
@@ -1217,7 +1223,7 @@ function renderTrainView() {
         <div class="exercise-header">
           <div class="exercise-title-col">
             <div class="exercise-meta-row">
-              <span class="muscle-tag">${escapeHTML(primaryName)}</span>
+              <span class="muscle-tag">${escapeHTML(muscleBadgeText)}</span>
               <span class="equip-tag">${escapeHTML(formatEquipmentList(ex.equipment))}</span>
               ${ex.modality !== 'standard' ? `<span class="modality-badge mod-${ex.modality}">${escapeHTML(modMeta.short)}</span>` : ''}
               ${isTempChanged ? `<span class="alt-active-badge">Solo hoy</span>` : ''}
@@ -1253,9 +1259,9 @@ function renderTrainView() {
 
         <div class="guide-panel ${isGuideOpen ? 'open' : ''}">
           <div class="anatomy-card">
-            ${renderAnatomySVG(ex.primary, ex.secondary, slot.slotId)}
+            ${renderAnatomySVG(ex.primary, ex.secondary, slot.slotId, ex.region)}
             <div class="anatomy-legend">
-              <span class="legend-item"><span class="legend-dot primary"></span><span><strong>Principal:</strong> ${escapeHTML(primaryName)}</span></span>
+              <span class="legend-item"><span class="legend-dot primary"></span><span><strong>Principal:</strong> ${escapeHTML(regionFull)}</span></span>
               <span class="legend-item"><span class="legend-dot secondary"></span><span><strong>Secundario:</strong> ${escapeHTML(secNames)}</span></span>
             </div>
           </div>
@@ -1754,12 +1760,22 @@ function renderRoutinesView() {
       </div>
     </div>
 
-    <details class="generator-details">
-      <summary class="generator-summary">
-        <span>Generador automático y rotación de este día</span>
+    <div class="builder-generator-box">
+      <div class="builder-generator-head">
+        <span>Grupos musculares y generador automático</span>
         ${svgIcon('shuffle', 15)}
-      </summary>
-      <div class="builder-block mt-8">
+      </div>
+
+      <div class="builder-block">
+        <span class="input-label">Grupos musculares del día</span>
+        <div class="chips-wrap">
+          ${MUSCLE_GROUPS.map(m => `
+            <button type="button" class="filter-chip ${(day.muscles || []).includes(m.id) ? 'active' : ''}" data-bmuscle="${m.id}">${m.label}</button>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="builder-block">
         <label for="builderDurationSelect" class="input-label">Duración estimada / Cantidad de ejercicios</label>
         <select id="builderDurationSelect" class="select-input compact-select">
           ${[30, 45, 60, 75].map(min => `
@@ -1780,15 +1796,6 @@ function renderRoutinesView() {
       ` : ''}
 
       <div class="builder-block">
-        <span class="input-label">Músculos objetivo</span>
-        <div class="chips-wrap">
-          ${MUSCLE_GROUPS.map(m => `
-            <button type="button" class="filter-chip ${(day.muscles || []).includes(m.id) ? 'active' : ''}" data-bmuscle="${m.id}">${m.label}</button>
-          `).join('')}
-        </div>
-      </div>
-
-      <div class="builder-block">
         <span class="input-label">Estilo</span>
         <div class="chips-wrap">
           ${ROUTINE_STYLES.map(st => `
@@ -1801,7 +1808,7 @@ function renderRoutinesView() {
         <button type="button" class="btn-solid" id="builderRotateBtn">Rotar desbloqueados</button>
         <button type="button" class="btn-outline" id="builderRegenAllBtn">Randomizar todo</button>
       </div>
-    </details>
+    </div>
   `;
 
   document.getElementById('builderShortDayInput').addEventListener('change', e => {
@@ -1898,8 +1905,9 @@ function renderRoutinesView() {
       if (set.has(eq) && set.size > 1) set.delete(eq);
       else set.add(eq);
       day.homeEquipment = [...set];
+      btn.classList.toggle('active', set.has(eq));
       saveState();
-      renderRoutinesView();
+      syncManager.autoSyncOnSave();
     });
   });
 
@@ -1910,16 +1918,18 @@ function renderRoutinesView() {
       if (set.has(m) && set.size > 1) set.delete(m);
       else set.add(m);
       day.muscles = [...set];
+      btn.classList.toggle('active', set.has(m));
       saveState();
-      renderRoutinesView();
+      syncManager.autoSyncOnSave();
     });
   });
 
   cfgWrap.querySelectorAll('[data-bstyle]').forEach(btn => {
     btn.addEventListener('click', () => {
       day.style = btn.dataset.bstyle;
+      cfgWrap.querySelectorAll('[data-bstyle]').forEach(b => b.classList.toggle('active', b === btn));
       saveState();
-      renderRoutinesView();
+      syncManager.autoSyncOnSave();
     });
   });
 
@@ -1950,7 +1960,8 @@ function openBlankRoutineModal() {
     dayMeta: WEEKDAY_LABELS.map((lbl, idx) => ({
       shortDay: lbl,
       title: `Día ${idx + 1}`,
-      env: 'gym'
+      env: 'gym',
+      muscles: idx % 2 === 0 ? ['pecho', 'espalda'] : ['cuadriceps', 'isquios', 'gluteos']
     }))
   };
   document.getElementById('blankRoutineNameInput').value = blankRoutineDraft.name;
@@ -1993,6 +2004,11 @@ function renderBlankRoutineModalBody() {
           </div>
         </div>
         <input type="text" class="text-input" data-bd-title="${idx}" value="${escapeAttr(meta.title)}" placeholder="Ej: Pecho y Tríceps" />
+        <div class="chips-wrap mt-8">
+          ${MUSCLE_GROUPS.map(m => `
+            <button type="button" class="filter-chip ${meta.muscles.includes(m.id) ? 'active' : ''}" data-bd-muscle="${idx}:${m.id}" style="min-height:36px; padding:0 9px; font-size:11.5px;">${m.short}</button>
+          `).join('')}
+        </div>
       </div>
     `;
   }).join('');
@@ -2000,14 +2016,27 @@ function renderBlankRoutineModalBody() {
   list.querySelectorAll('[data-bd-env]').forEach(btn => {
     btn.addEventListener('click', () => {
       const [iStr, env] = btn.dataset.bdEnv.split(':');
-      blankRoutineDraft.dayMeta[parseInt(iStr, 10)].env = env;
-      renderBlankRoutineModalBody();
+      const dayIdx = parseInt(iStr, 10);
+      blankRoutineDraft.dayMeta[dayIdx].env = env;
+      list.querySelectorAll(`[data-bd-env^="${dayIdx}:"]`).forEach(b => b.classList.toggle('active', b === btn));
     });
   });
 
   list.querySelectorAll('[data-bd-title]').forEach(inp => {
     inp.addEventListener('input', e => {
       blankRoutineDraft.dayMeta[parseInt(inp.dataset.bdTitle, 10)].title = e.target.value;
+    });
+  });
+
+  list.querySelectorAll('[data-bd-muscle]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const [iStr, muscle] = btn.dataset.bdMuscle.split(':');
+      const meta = blankRoutineDraft.dayMeta[parseInt(iStr, 10)];
+      const set = new Set(meta.muscles);
+      if (set.has(muscle) && set.size > 1) set.delete(muscle);
+      else set.add(muscle);
+      meta.muscles = [...set];
+      btn.classList.toggle('active', set.has(muscle));
     });
   });
 }
@@ -2107,8 +2136,9 @@ function renderNewRoutineModalBody() {
   editor.querySelectorAll('[data-nd-env]').forEach(btn => {
     btn.addEventListener('click', () => {
       const [idxStr, env] = btn.dataset.ndEnv.split(':');
-      newRoutineDraft.days[parseInt(idxStr, 10)].env = env;
-      renderNewRoutineModalBody();
+      const idx = parseInt(idxStr, 10);
+      newRoutineDraft.days[idx].env = env;
+      editor.querySelectorAll(`[data-nd-env^="${idx}:"]`).forEach(b => b.classList.toggle('active', b === btn));
     });
   });
 
@@ -2135,7 +2165,7 @@ function renderNewRoutineModalBody() {
       if (set.has(muscle) && set.size > 1) set.delete(muscle);
       else set.add(muscle);
       dayObj.muscles = [...set];
-      renderNewRoutineModalBody();
+      btn.classList.toggle('active', set.has(muscle));
     });
   });
 }
@@ -2173,10 +2203,11 @@ function renderProgressView() {
     btn.classList.toggle('active', btn.dataset.range === progressUI.range);
   });
 
-  const { stats, staleMuscles } = computeMuscleMetrics(state.history, progressUI.range);
+  const { stats, regionStats, staleMuscles } = computeMuscleMetrics(state.history, progressUI.range);
   const hmWrap = document.getElementById('heatmapContainer');
   hmWrap.innerHTML = renderHeatmapPanelHTML({
     stats,
+    regionStats,
     staleMuscles,
     metric: progressUI.heatmapMetric,
     selectedMuscle: progressUI.selectedMuscle
@@ -2509,6 +2540,34 @@ function renderFriendsView() {
     return b.summary.totalVolume - a.summary.totalVolume;
   });
 
+  // Radar del Grupo (chicanas amigables y novedades reales)
+  const feedData = computeFriendsFeed(groupSummaries, friendsUI.range);
+  const periodLabelEl = document.getElementById('rankingPeriodLabel');
+  if (periodLabelEl) periodLabelEl.textContent = friendsUI.range === '30' ? 'Últimos 30 días' : 'Histórico completo';
+
+  const feedWrap = document.getElementById('friendsFeedList');
+  if (feedWrap) {
+    feedWrap.innerHTML = feedData.items.length
+      ? feedData.items.map(it => `
+          <div class="feed-item type-${escapeAttr(it.type)}">
+            <span class="feed-tag">${escapeHTML(it.tag)}</span>
+            <span>${escapeHTML(it.text)}</span>
+          </div>
+        `).join('')
+      : `<div class="hm-detail-empty">Cuando vos y tus amigos registren entrenamientos, acá aparecerán las novedades, rachas y músculos olvidados del grupo.</div>`;
+  }
+
+  const copySummaryBtn = document.getElementById('copyGroupSummaryBtn');
+  if (copySummaryBtn) {
+    copySummaryBtn.onclick = () => {
+      if (!feedData.shareText) {
+        showToast('Todavía no hay datos suficientes para resumir');
+        return;
+      }
+      copyText(feedData.shareText, 'Resumen del grupo copiado para WhatsApp');
+    };
+  }
+
   const lbWrap = document.getElementById('friendsLeaderboard');
   lbWrap.innerHTML = groupSummaries.map((item, idx) => {
     const s = item.summary;
@@ -2640,6 +2699,15 @@ function renderFriendsView() {
     renderDualRow(m.label, m.mySets, m.friendSets, 's')
   ).join('');
 
+  const sectionsHTML = cmp.sectionCompare.length > 0
+    ? `
+      <div class="section-heading mt-10" style="margin-bottom:8px;">
+        <h2>Por secciones (Pecho / Espalda / Abs)</h2>
+      </div>
+      ${cmp.sectionCompare.map(sc => renderDualRow(sc.label, sc.mySets, sc.friendSets, 's')).join('')}
+    `
+    : '';
+
   bodyWrap.innerHTML = `
     <div class="h2h-banner">
       <div>
@@ -2682,6 +2750,7 @@ function renderFriendsView() {
       <h2>Series efectivas por músculo</h2>
     </div>
     ${topMusclesHTML}
+    ${sectionsHTML}
 
     <div style="margin-top:12px; text-align:right;">
       <button type="button" class="mini-action-btn danger-btn" id="removeCurrentFriendBtn">Quitar amigo</button>
@@ -2780,7 +2849,8 @@ function renderPickerList() {
     if (pickerState.locationFilter === 'casa' && ex.location === 'gym') return false;
     if (pickerState.modalityFilter !== 'all' && ex.modality !== pickerState.modalityFilter) return false;
     if (!q) return true;
-    const hay = normalizeStr(`${ex.name} ${MUSCLE_LABELS[ex.primary]} ${formatEquipmentList(ex.equipment)} ${ex.cue} ${MODALITY_META[ex.modality]?.label || ''}`);
+    const regTxt = ex.region ? (SUB_REGION_LABELS[ex.region] || '') : '';
+    const hay = normalizeStr(`${ex.name} ${MUSCLE_LABELS[ex.primary]} ${regTxt} ${formatEquipmentList(ex.equipment)} ${ex.cue} ${MODALITY_META[ex.modality]?.label || ''}`);
     return hay.includes(q);
   });
 
@@ -2794,6 +2864,7 @@ function renderPickerList() {
   listEl.innerHTML = filtered.map(ex => {
     const sel = ex.id === pickerState.selectedLibId;
     const mod = MODALITY_META[ex.modality] || MODALITY_META.standard;
+    const regionTag = ex.region ? ` · ${SUB_REGION_SHORT[ex.region]}` : '';
     return `
       <button type="button" class="lib-item ${sel ? 'selected' : ''}" data-libid="${ex.id}">
         <div class="lib-item-top">
@@ -2801,7 +2872,7 @@ function renderPickerList() {
           <span class="equip-tag">${escapeHTML(ex.location === 'ambos' ? 'Gym/Casa' : ex.location.toUpperCase())}</span>
         </div>
         <div class="lib-item-meta">
-          <span>${escapeHTML(MUSCLE_LABELS[ex.primary])}</span>
+          <span>${escapeHTML(MUSCLE_LABELS[ex.primary])}${escapeHTML(regionTag)}</span>
           <span>· ${escapeHTML(formatEquipmentList(ex.equipment))}</span>
           ${ex.modality !== 'standard' ? `<span class="modality-badge mod-${ex.modality}">${escapeHTML(mod.short)}</span>` : ''}
         </div>
@@ -3433,10 +3504,12 @@ function bindEvents() {
     });
   });
 
-  // Backdrop click & Escape key
+  // Backdrop click & Escape key (evitar cierre accidental al tocar adentro de .modal-box)
   ['modalBackdrop', 'pickerBackdrop', 'newRoutineBackdrop', 'blankRoutineBackdrop', 'profileBackdrop'].forEach(id => {
-    document.getElementById(id).addEventListener('click', e => {
-      if (e.target.id === id) {
+    const backdropEl = document.getElementById(id);
+    backdropEl.querySelector('.modal-box')?.addEventListener('click', e => e.stopPropagation());
+    backdropEl.addEventListener('click', e => {
+      if (e.target === backdropEl) {
         if (id === 'modalBackdrop') closeModal();
         if (id === 'pickerBackdrop') closeExercisePicker();
         if (id === 'newRoutineBackdrop') closeNewRoutineModal();
