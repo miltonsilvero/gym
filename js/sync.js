@@ -1,6 +1,9 @@
 /**
  * Sincronización Zero-Config y Offline-First con Google Apps Script Web App (/exec).
- * Conserva el contrato exacto de 4 pestañas: Sesiones, PesoCorporal, PRs_Resumen y EstadoApp.
+ * - Cola secuencial (evita colisiones de POST concurrentes)
+ * - Pull-before-push seguro (nunca pisa perfiles ni sesiones de otro dispositivo)
+ * - Debounce inteligente + flush inmediato + reintento automático + refresh al volver a la pestaña
+ * - Conserva el contrato exacto de 4 pestañas: Sesiones, PesoCorporal, PRs_Resumen y EstadoApp.
  */
 import { APP_CONFIG } from './config.js';
 
@@ -72,15 +75,17 @@ export function resolveSheetUrl() {
 
 export function getSheetUrlSource() {
   const override = (safeGetItem(SHEETS_URL_KEY) || '').trim();
-  if (isValidSheetUrl(override)) return 'override';
   const fallback = (APP_CONFIG.DEFAULT_SHEET_URL || '').trim();
+  if (isValidSheetUrl(override) && override !== fallback) return 'override';
   if (isValidSheetUrl(fallback)) return 'config';
+  if (isValidSheetUrl(override)) return 'override';
   return 'none';
 }
 
 export function saveOverrideSheetUrl(url) {
   const clean = String(url || '').trim();
-  if (!clean) {
+  const fallback = (APP_CONFIG.DEFAULT_SHEET_URL || '').trim();
+  if (!clean || clean === fallback) {
     safeRemoveItem(SHEETS_URL_KEY);
     return;
   }
@@ -119,7 +124,9 @@ function doGet(e) {
 }
 
 function doPost(e) {
+  var lock = LockService.getScriptLock();
   try {
+    lock.tryLock(10000);
     var payload = JSON.parse(e.postData.contents);
     if (payload.action === 'sync_all') {
       var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -176,6 +183,8 @@ function doPost(e) {
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: err.message }))
       .setMimeType(ContentService.MimeType.JSON);
+  } finally {
+    try { lock.releaseLock(); } catch (e2) {}
   }
 }
 
@@ -188,8 +197,33 @@ function getOrCreateSheet(ss, name, headers) {
   return sheet;
 }`;
 
+async function fetchJsonSafe(url, options = {}, timeoutMs = 15000) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(url, {
+      redirect: 'follow',
+      ...options,
+      ...(controller ? { signal: controller.signal } : {})
+    });
+    const rawText = await res.text();
+    let parsed;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      throw new Error(`Respuesta no JSON (HTTP ${res.status})`);
+    }
+    if (!res.ok) {
+      throw new Error(parsed?.error || `HTTP ${res.status}`);
+    }
+    return parsed;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
- * Controlador de sincronización con cola offline y reconexión automática.
+ * Controlador de sincronización secuencial, seguro ante carreras y offline-first.
  */
 export class SyncManager {
   constructor({ onStatusChange, getState, getPRs, onRemoteState }) {
@@ -197,24 +231,88 @@ export class SyncManager {
     this.getState = getState;
     this.getPRs = getPRs;
     this.onRemoteState = onRemoteState || (() => {});
+
     this.status = 'local';
     this.inFlight = false;
+    this.hasPulledOnce = false;
     this.lastSyncedAt = null;
-    this._bindOnlineEvents();
+    this.lastPullMs = 0;
+    this.lastError = '';
+
+    this._queue = Promise.resolve();
+    this._debounceTimer = null;
+    this._retryTimer = null;
+    this._retryCount = 0;
+    this._bindEvents();
   }
 
-  _bindOnlineEvents() {
+  _bindEvents() {
     if (typeof window === 'undefined') return;
+
     window.addEventListener('online', () => {
-      if (resolveSheetUrl() && hasPendingSync()) {
-        this.push({ silent: true });
+      if (!resolveSheetUrl()) return;
+      this._retryCount = 0;
+      if (hasPendingSync()) {
+        this.push({ silent: true, pullFirst: true });
+      } else {
+        this.pull({ silent: true });
       }
     });
+
     window.addEventListener('offline', () => {
       if (resolveSheetUrl()) {
         this._setStatus('offline', hasPendingSync() ? 'Offline - pendiente' : 'Offline');
       }
     });
+
+    // Al volver a la app (ej. cambiar entre PC y celular), refrescar automáticamente si pasaron >25s
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (!resolveSheetUrl()) return;
+        if (document.visibilityState === 'hidden') {
+          // Si había un push debounced pendiente, dispararlo de inmediato antes de pasar a segundo plano
+          if (this._debounceTimer) {
+            clearTimeout(this._debounceTimer);
+            this._debounceTimer = null;
+            this.push({ silent: true, pullFirst: !this.hasPulledOnce });
+          }
+        } else if (document.visibilityState === 'visible') {
+          if (hasPendingSync()) {
+            this.push({ silent: true, pullFirst: true });
+          } else if (Date.now() - this.lastPullMs > 25000) {
+            this.pull({ silent: true });
+          }
+        }
+      });
+    }
+  }
+
+  _enqueue(taskFn) {
+    const run = this._queue.then(taskFn, taskFn);
+    this._queue = run.catch(() => {});
+    return run;
+  }
+
+  _scheduleRetry() {
+    if (typeof window === 'undefined') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (this._retryTimer || this._retryCount >= 3) return;
+    const delayMs = this._retryCount === 0 ? 4000 : (this._retryCount === 1 ? 10000 : 25000);
+    this._retryCount += 1;
+    this._retryTimer = setTimeout(() => {
+      this._retryTimer = null;
+      if (resolveSheetUrl() && hasPendingSync()) {
+        this.push({ silent: true, pullFirst: !this.hasPulledOnce });
+      }
+    }, delayMs);
+  }
+
+  _clearRetry() {
+    if (this._retryTimer) {
+      clearTimeout(this._retryTimer);
+      this._retryTimer = null;
+    }
+    this._retryCount = 0;
   }
 
   _setStatus(status, label) {
@@ -225,11 +323,13 @@ export class SyncManager {
       url: resolveSheetUrl(),
       source: getSheetUrlSource(),
       pending: hasPendingSync(),
-      lastSyncedAt: this.lastSyncedAt
+      lastSyncedAt: this.lastSyncedAt,
+      lastError: this.lastError
     });
   }
 
   initStatus() {
+    if (this.inFlight) return;
     const url = resolveSheetUrl();
     if (!url) {
       this._setStatus('local', 'Solo local');
@@ -240,34 +340,78 @@ export class SyncManager {
       return;
     }
     if (hasPendingSync()) {
-      this._setStatus('offline', 'Offline - pendiente');
+      this._setStatus('offline', 'Pendiente de sync');
       return;
     }
     this._setStatus('synced', 'Sincronizado');
   }
 
+  /**
+   * Al abrir la app:
+   * 1) Siempre trae primero desde Drive y fusiona perfiles/sesiones (nunca pisa datos remotos)
+   * 2) Si había cambios locales pendientes, empuja el resultado ya fusionado
+   */
   async autoSyncOnLoad() {
     const url = resolveSheetUrl();
     if (!url || !APP_CONFIG.AUTO_SYNC_ON_LOAD) {
       this.initStatus();
-      return false;
+      return { ok: false, reason: 'disabled' };
     }
-    // Si hay cambios locales pendientes de subir, empujarlos primero antes de bajar
-    if (hasPendingSync()) {
-      const pushed = await this.push({ silent: true });
-      if (pushed) return true;
-      return false;
+    const hadPending = hasPendingSync();
+    const pullRes = await this.pull({ silent: true });
+    if (hadPending && pullRes.ok) {
+      return this.push({ silent: true, pullFirst: false });
     }
-    return this.pull({ silent: true });
+    return pullRes;
   }
 
-  async autoSyncOnSave() {
+  /**
+   * Guardado inmediato (sesión terminada, peso, nuevo perfil, amigos).
+   * Garantiza pull previo si todavía no se había traído el estado remoto en esta sesión.
+   */
+  autoSyncOnSave() {
     const url = resolveSheetUrl();
-    if (!url || !APP_CONFIG.AUTO_SYNC_ON_SAVE) return false;
-    return this.push({ silent: true });
+    if (!url || !APP_CONFIG.AUTO_SYNC_ON_SAVE) return Promise.resolve({ ok: false, reason: 'disabled' });
+    if (this._debounceTimer) {
+      clearTimeout(this._debounceTimer);
+      this._debounceTimer = null;
+    }
+    setPendingSync(true);
+    return this.push({ silent: true, pullFirst: !this.hasPulledOnce });
   }
 
-  async pull({ silent = false } = {}) {
+  /**
+   * Guardado agrupado con debounce (para ediciones rápidas: checks, pesos de series, chips de rutina).
+   */
+  schedulePush(delayMs = 1500) {
+    const url = resolveSheetUrl();
+    if (!url || !APP_CONFIG.AUTO_SYNC_ON_SAVE) return;
+    setPendingSync(true);
+    if (this._debounceTimer) clearTimeout(this._debounceTimer);
+    this._debounceTimer = setTimeout(() => {
+      this._debounceTimer = null;
+      this.push({ silent: true, pullFirst: !this.hasPulledOnce });
+    }, delayMs);
+  }
+
+  pull({ silent = false } = {}) {
+    return this._enqueue(() => this._doPull({ silent }));
+  }
+
+  push({ silent = false, pullFirst = false } = {}) {
+    return this._enqueue(async () => {
+      if (pullFirst) {
+        const pullRes = await this._doPull({ silent: true, keepPending: true });
+        if (!pullRes.ok) {
+          this._scheduleRetry();
+          return pullRes;
+        }
+      }
+      return this._doPush({ silent });
+    });
+  }
+
+  async _doPull({ silent = false, keepPending = false } = {}) {
     const url = resolveSheetUrl();
     if (!url) {
       this._setStatus('local', 'Solo local');
@@ -279,37 +423,45 @@ export class SyncManager {
     }
 
     this.inFlight = true;
+    this.lastError = '';
     this._setStatus('syncing', 'Sincronizando');
     try {
       const sep = url.includes('?') ? '&' : '?';
-      const res = await fetch(`${url}${sep}action=load`, { method: 'GET', cache: 'no-store' });
-      const data = await res.json();
+      // Cache-busting por query param evita preflight CORS en redirects de Google Apps Script
+      const reqUrl = `${url}${sep}action=load&_t=${Date.now()}`;
+      const data = await fetchJsonSafe(reqUrl, { method: 'GET' });
       if (data && data.ok) {
+        this.hasPulledOnce = true;
+        this.lastPullMs = Date.now();
         this.lastSyncedAt = new Date().toISOString();
         if (data.state) {
           this.onRemoteState(data.state);
         }
-        setPendingSync(false);
-        this._setStatus('synced', 'Sincronizado');
+        if (!keepPending && !hasPendingSync()) {
+          this._clearRetry();
+          this._setStatus('synced', 'Sincronizado');
+        } else if (!keepPending) {
+          this._setStatus('offline', 'Pendiente de sync');
+        }
         return { ok: true, hasRemoteState: !!data.state, silent };
       }
       throw new Error(data?.error || 'Respuesta inválida de Google Sheets');
     } catch (err) {
+      this.lastError = err?.message || 'Error de red';
       this._setStatus('offline', hasPendingSync() ? 'Offline - pendiente' : 'Sin conexión');
-      return { ok: false, error: err.message, silent };
+      return { ok: false, error: this.lastError, silent };
     } finally {
       this.inFlight = false;
     }
   }
 
-  async push({ silent = false } = {}) {
+  async _doPush({ silent = false } = {}) {
     const url = resolveSheetUrl();
     if (!url) {
       this._setStatus('local', 'Solo local');
       return { ok: false, reason: 'no_url' };
     }
 
-    // Marcar como pendiente hasta confirmar guardado remoto
     setPendingSync(true);
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -318,11 +470,12 @@ export class SyncManager {
     }
 
     this.inFlight = true;
+    this.lastError = '';
     this._setStatus('syncing', 'Sincronizando');
     try {
       const state = this.getState();
       const prs = this.getPRs();
-      const res = await fetch(url, {
+      const data = await fetchJsonSafe(url, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({
@@ -331,17 +484,19 @@ export class SyncManager {
           prs
         })
       });
-      const data = await res.json();
       if (data && data.ok) {
         setPendingSync(false);
+        this._clearRetry();
         this.lastSyncedAt = data.syncedAt || new Date().toISOString();
         this._setStatus('synced', 'Sincronizado');
         return { ok: true, syncedAt: this.lastSyncedAt, silent };
       }
       throw new Error(data?.error || 'Error al guardar en Google Sheets');
     } catch (err) {
+      this.lastError = err?.message || 'Error de red';
       this._setStatus('offline', 'Offline - pendiente');
-      return { ok: false, error: err.message, silent };
+      this._scheduleRetry();
+      return { ok: false, error: this.lastError, silent };
     } finally {
       this.inFlight = false;
     }

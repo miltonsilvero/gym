@@ -714,6 +714,45 @@ function buildAllProfilesPRs() {
   return all;
 }
 
+function mergeTwoProfileStates(localSt, remoteSt, preferRemote) {
+  const primary = preferRemote ? remoteSt : localSt;
+  const secondary = preferRemote ? localSt : remoteSt;
+
+  // Unir historial por ID sin perder sesiones de ningún dispositivo
+  const histMap = new Map();
+  (secondary.history || []).forEach(s => { if (s?.id) histMap.set(s.id, s); });
+  (primary.history || []).forEach(s => { if (s?.id) histMap.set(s.id, s); });
+  const mergedHistory = [...histMap.values()].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+
+  // Unir peso corporal por fecha
+  const wMap = new Map();
+  (secondary.weights || []).forEach(w => { if (w?.date) wMap.set(w.date, w); });
+  (primary.weights || []).forEach(w => { if (w?.date) wMap.set(w.date, w); });
+  const mergedWeights = [...wMap.values()].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+
+  // Unir lastPerformance conservando registros de ambos lados
+  const mergedLastPerf = { ...(secondary.lastPerformance || {}), ...(primary.lastPerformance || {}) };
+
+  // Si el primario no tiene rutinas pero el secundario sí (ej. dispositivo nuevo), conservar rutinas
+  const useSecondaryRoutines = (!primary.routines || primary.routines.length === 0) && (secondary.routines && secondary.routines.length > 0);
+  const routines = useSecondaryRoutines ? secondary.routines : primary.routines;
+  const activeRoutineId = useSecondaryRoutines ? secondary.activeRoutineId : primary.activeRoutineId;
+  const currentDayId = useSecondaryRoutines ? secondary.currentDayId : primary.currentDayId;
+  const activeSetsByRoutine = useSecondaryRoutines ? secondary.activeSetsByRoutine : primary.activeSetsByRoutine;
+
+  return mergeStateSafely({
+    ...primary,
+    routines,
+    activeRoutineId,
+    currentDayId,
+    activeSetsByRoutine,
+    history: mergedHistory,
+    weights: mergedWeights,
+    lastPerformance: mergedLastPerf,
+    friends: primary.friends || []
+  });
+}
+
 function mergeRemoteEnvelope(remoteState) {
   if (!remoteState || typeof remoteState !== 'object') return;
 
@@ -724,7 +763,7 @@ function mergeRemoteEnvelope(remoteState) {
     Object.values(remoteProfiles).forEach(rp => {
       if (!rp || !rp.id || !rp.name) return;
       const localIdx = profiles.findIndex(p => p.id === rp.id);
-      const mergedProfileState = mergeStateSafely(rp.state);
+      const remoteClean = mergeStateSafely(rp.state);
 
       if (localIdx === -1) {
         profiles.push({
@@ -733,18 +772,20 @@ function mergeRemoteEnvelope(remoteState) {
           createdAt: rp.createdAt || new Date().toISOString(),
           updatedAt: rp.updatedAt || new Date().toISOString()
         });
-        saveProfileState(rp.id, mergedProfileState);
+        saveProfileState(rp.id, remoteClean);
       } else {
         const localUpdated = profiles[localIdx].updatedAt || '';
         const remoteUpdated = rp.updatedAt || '';
-        if (!localUpdated || remoteUpdated >= localUpdated) {
-          profiles[localIdx].name = rp.name;
-          profiles[localIdx].updatedAt = remoteUpdated || localUpdated;
-          saveProfileState(rp.id, mergedProfileState);
-          if (rp.id === activeProfileId) {
-            state = mergedProfileState;
-            activeUpdated = true;
-          }
+        const preferRemote = !localUpdated || remoteUpdated >= localUpdated;
+        const localClean = rp.id === activeProfileId ? state : loadProfileState(rp.id);
+        const merged = mergeTwoProfileStates(localClean, remoteClean, preferRemote);
+
+        profiles[localIdx].name = preferRemote ? rp.name : profiles[localIdx].name;
+        profiles[localIdx].updatedAt = preferRemote ? (remoteUpdated || localUpdated) : localUpdated;
+        saveProfileState(rp.id, merged);
+        if (rp.id === activeProfileId) {
+          state = merged;
+          activeUpdated = true;
         }
       }
     });
@@ -780,8 +821,8 @@ function mergeRemoteEnvelope(remoteState) {
   }
 
   // Compatibilidad con respaldo remoto v1 (sin _multiProfile)
-  if (activeProfileId && Array.isArray(remoteState.history) && remoteState.history.length > 0 && state.history.length === 0) {
-    state = mergeStateSafely(remoteState);
+  if (activeProfileId && Array.isArray(remoteState.history) && remoteState.history.length > 0) {
+    state = mergeTwoProfileStates(state, mergeStateSafely(remoteState), state.history.length === 0);
     saveState();
     renderAllActiveViews();
   } else if (profiles.length === 0 && Array.isArray(remoteState.history) && remoteState.history.length > 0) {
@@ -803,7 +844,7 @@ const syncManager = new SyncManager({
   }
 });
 
-function updateSyncUI({ status, label, source, pending }) {
+function updateSyncUI({ status, label, source, pending, lastSyncedAt, lastError }) {
   const pill = document.getElementById('syncStatusPill');
   const textEl = document.getElementById('syncLabel');
   const badge = document.getElementById('sheetsBadgeText');
@@ -824,10 +865,18 @@ function updateSyncUI({ status, label, source, pending }) {
   }
 
   if (sourceEl) {
+    const timeNote = lastSyncedAt
+      ? ` Última sync: ${new Date(lastSyncedAt).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}.`
+      : '';
+    const errNote = lastError ? ` Detalle: ${escapeHTML(lastError)}.` : '';
+
     if (source === 'config') {
-      sourceEl.innerHTML = 'Conectado automáticamente con la URL fija de <code>js/config.js</code>. ' + (pending ? 'Hay cambios pendientes de sincronizar.' : 'Auto-sincronización activa.');
+      sourceEl.innerHTML = 'Conectado automáticamente con la URL fija de <code>js/config.js</code>.' +
+        (pending ? ' Hay cambios pendientes de subir (reintento automático activo).' : ' Auto-sincronización activa.') +
+        timeNote + errNote;
     } else if (source === 'override') {
-      sourceEl.innerHTML = 'Usando una URL personalizada guardada en este navegador (sobreescribe <code>js/config.js</code>).';
+      sourceEl.innerHTML = 'Atención: este navegador tiene una URL manual guardada que sobreescribe <code>js/config.js</code>. Tocá "Usar config.js" para volver a la fija.' +
+        timeNote + errNote;
     } else {
       sourceEl.innerHTML = 'Pegá tu URL <code>/exec</code> en <code>js/config.js</code> para sincronización permanente en GitHub Pages, o ingresala acá para probarla.';
     }
@@ -1381,6 +1430,7 @@ function attachTrainListeners(routineId, day) {
       const sets = ensureActiveSets(routineId, day.id, inp.dataset.slot);
       sets[parseInt(inp.dataset.idx, 10)].weight = inp.value;
       saveState();
+      syncManager.schedulePush(2200);
     });
   });
 
@@ -1389,6 +1439,7 @@ function attachTrainListeners(routineId, day) {
       const sets = ensureActiveSets(routineId, day.id, inp.dataset.slot);
       sets[parseInt(inp.dataset.idx, 10)].reps = inp.value;
       saveState();
+      syncManager.schedulePush(2200);
     });
   });
 
@@ -1419,6 +1470,7 @@ function attachTrainListeners(routineId, day) {
       }
       saveState();
       renderTrainView();
+      syncManager.schedulePush(1500);
     });
   });
 
@@ -1907,7 +1959,7 @@ function renderRoutinesView() {
       day.homeEquipment = [...set];
       btn.classList.toggle('active', set.has(eq));
       saveState();
-      syncManager.autoSyncOnSave();
+      syncManager.schedulePush(1200);
     });
   });
 
@@ -1920,7 +1972,7 @@ function renderRoutinesView() {
       day.muscles = [...set];
       btn.classList.toggle('active', set.has(m));
       saveState();
-      syncManager.autoSyncOnSave();
+      syncManager.schedulePush(1200);
     });
   });
 
@@ -1929,7 +1981,7 @@ function renderRoutinesView() {
       day.style = btn.dataset.bstyle;
       cfgWrap.querySelectorAll('[data-bstyle]').forEach(b => b.classList.toggle('active', b === btn));
       saveState();
-      syncManager.autoSyncOnSave();
+      syncManager.schedulePush(1200);
     });
   });
 
@@ -3410,10 +3462,12 @@ function bindEvents() {
   document.getElementById('toggleAutoRest').addEventListener('change', e => {
     state.settings.autoRest = e.target.checked;
     saveState();
+    syncManager.schedulePush(1200);
   });
   document.getElementById('toggleSound').addEventListener('change', e => {
     state.settings.sound = e.target.checked;
     saveState();
+    syncManager.schedulePush(1200);
   });
 
   // JSON Backup

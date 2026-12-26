@@ -19,7 +19,9 @@ function doGet(e) {
 }
 
 function doPost(e) {
+  var lock = LockService.getScriptLock();
   try {
+    lock.tryLock(10000);
     var payload = JSON.parse(e.postData.contents);
     if (payload.action === 'sync_all') {
       var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -76,6 +78,8 @@ function doPost(e) {
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: err.message }))
       .setMimeType(ContentService.MimeType.JSON);
+  } finally {
+    try { lock.releaseLock(); } catch (e2) {}
   }
 }
 
