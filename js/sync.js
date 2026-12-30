@@ -10,7 +10,7 @@ import { APP_CONFIG } from './config.js';
 export const STORAGE_KEY = 'rutina_hibrida_v2_state';
 export const PROFILES_KEY = 'rutina_hibrida_v2_profiles';
 export const ACTIVE_PROFILE_KEY = 'rutina_hibrida_v2_active_profile';
-export const SHEETS_URL_KEY = 'rutina_hibrida_v2_sheets_url';
+export const THEME_KEY = 'rutina_hibrida_v2_theme';
 export const PENDING_SYNC_KEY = 'rutina_hibrida_v2_pending_sync';
 
 export function normalizeProfileId(name) {
@@ -61,35 +61,15 @@ export function isValidSheetUrl(url) {
 }
 
 /**
- * Orden de resolución de URL:
- * 1) URL guardada manualmente por el usuario en localStorage (Ajustes)
- * 2) APP_CONFIG.DEFAULT_SHEET_URL (si empieza con https://script.google.com/)
+ * Usa siempre la URL fija configurada internamente en js/config.js (sin panel ni overrides manuales).
  */
 export function resolveSheetUrl() {
-  const override = (safeGetItem(SHEETS_URL_KEY) || '').trim();
-  if (isValidSheetUrl(override)) return override;
-  const fallback = (APP_CONFIG.DEFAULT_SHEET_URL || '').trim();
-  if (isValidSheetUrl(fallback)) return fallback;
-  return '';
+  const fixed = (APP_CONFIG.DEFAULT_SHEET_URL || '').trim();
+  return isValidSheetUrl(fixed) ? fixed : '';
 }
 
 export function getSheetUrlSource() {
-  const override = (safeGetItem(SHEETS_URL_KEY) || '').trim();
-  const fallback = (APP_CONFIG.DEFAULT_SHEET_URL || '').trim();
-  if (isValidSheetUrl(override) && override !== fallback) return 'override';
-  if (isValidSheetUrl(fallback)) return 'config';
-  if (isValidSheetUrl(override)) return 'override';
-  return 'none';
-}
-
-export function saveOverrideSheetUrl(url) {
-  const clean = String(url || '').trim();
-  const fallback = (APP_CONFIG.DEFAULT_SHEET_URL || '').trim();
-  if (!clean || clean === fallback) {
-    safeRemoveItem(SHEETS_URL_KEY);
-    return;
-  }
-  safeSetItem(SHEETS_URL_KEY, clean);
+  return resolveSheetUrl() ? 'config' : 'none';
 }
 
 export function hasPendingSync() {

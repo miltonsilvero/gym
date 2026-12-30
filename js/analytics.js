@@ -28,20 +28,22 @@ export function computeAllPRs(history = []) {
   (history || []).forEach(sess => {
     const dateShort = String(sess.date || '').slice(0, 10);
     (sess.exercises || []).forEach(ex => {
-      const resolvedId = resolveExerciseId(ex.libId);
-      const lib = resolvedId ? EXERCISES_BY_ID[resolvedId] : null;
-      const isTimed = ex.isTimed || lib?.modality === 'isometric';
+      const isCustom = String(ex.libId || '').startsWith('custom_');
+      const resolvedId = isCustom ? ex.libId : resolveExerciseId(ex.libId);
+      const baseLib = EXERCISES_BY_ID[resolveExerciseId(ex.baseLibId || ex.libId)] || null;
+      const isTimed = ex.isTimed || (!isCustom && baseLib?.modality === 'isometric');
       if (isTimed) return;
 
       const key = resolvedId || ex.name;
       if (!map[key]) {
+        const primary = ex.primary || baseLib?.primary || 'pecho';
         map[key] = {
           key,
           libId: resolvedId || null,
-          name: lib ? lib.name : ex.name,
-          primary: lib ? lib.primary : (ex.primary || 'pecho'),
-          region: lib?.region || null,
-          muscle: lib ? (MUSCLE_LABELS[lib.primary] || 'General') : (ex.muscle || 'General'),
+          name: isCustom ? ex.name : (ex.name || baseLib?.name || 'Ejercicio'),
+          primary,
+          region: ex.region || baseLib?.region || null,
+          muscle: MUSCLE_LABELS[primary] || ex.muscle || 'General',
           bestWeight: 0,
           bestWeightReps: 0,
           est1RM: 0,
@@ -141,24 +143,36 @@ export function computeMuscleMetrics(allHistory = [], rangeKey = '30') {
     };
   });
 
+  // Helper para resolver metadatos musculares tanto de catálogo como de ejercicios renombrados
+  const resolveMeta = ex => {
+    const lib = EXERCISES_BY_ID[resolveExerciseId(ex.baseLibId || ex.libId)] || null;
+    const primary = ex.primary || lib?.primary || null;
+    if (!primary) return null;
+    return {
+      name: ex.name || lib?.name || 'Ejercicio',
+      primary,
+      region: ex.region || lib?.region || null,
+      secondary: lib?.secondary || []
+    };
+  };
+
   // 1) Última vez entrenado (todo el historial)
   (allHistory || []).forEach(sess => {
     const dStr = String(sess.date || '').slice(0, 10);
     (sess.exercises || []).forEach(ex => {
-      const lib = EXERCISES_BY_ID[resolveExerciseId(ex.libId)];
-      if (!lib) return;
-      if ((ex.sets || []).length === 0) return;
+      const meta = resolveMeta(ex);
+      if (!meta || (ex.sets || []).length === 0) return;
 
       const touch = m => {
         if (!stats[m]) return;
         if (!stats[m].lastDate || dStr > stats[m].lastDate) stats[m].lastDate = dStr;
       };
-      if (lib.primary !== 'fullbody') touch(lib.primary);
-      (lib.secondary || []).forEach(touch);
+      if (meta.primary !== 'fullbody') touch(meta.primary);
+      (meta.secondary || []).forEach(touch);
 
-      if (lib.region && regionStats[lib.region]) {
-        if (!regionStats[lib.region].lastDate || dStr > regionStats[lib.region].lastDate) {
-          regionStats[lib.region].lastDate = dStr;
+      if (meta.region && regionStats[meta.region]) {
+        if (!regionStats[meta.region].lastDate || dStr > regionStats[meta.region].lastDate) {
+          regionStats[meta.region].lastDate = dStr;
         }
       }
     });
@@ -170,28 +184,28 @@ export function computeMuscleMetrics(allHistory = [], rangeKey = '30') {
     const touchedRegions = new Set();
 
     (sess.exercises || []).forEach(ex => {
-      const lib = EXERCISES_BY_ID[resolveExerciseId(ex.libId)];
-      if (!lib) return;
+      const meta = resolveMeta(ex);
+      if (!meta) return;
       const setsCount = (ex.sets || []).length;
       if (setsCount === 0) return;
 
-      if (lib.primary !== 'fullbody' && stats[lib.primary]) {
-        stats[lib.primary].effectiveSets += setsCount * 1.0;
-        touchedMuscles.add(lib.primary);
-        stats[lib.primary].exerciseCounts[lib.name] = (stats[lib.primary].exerciseCounts[lib.name] || 0) + setsCount;
+      if (meta.primary !== 'fullbody' && stats[meta.primary]) {
+        stats[meta.primary].effectiveSets += setsCount * 1.0;
+        touchedMuscles.add(meta.primary);
+        stats[meta.primary].exerciseCounts[meta.name] = (stats[meta.primary].exerciseCounts[meta.name] || 0) + setsCount;
       }
 
-      if (lib.region && regionStats[lib.region]) {
-        regionStats[lib.region].effectiveSets += setsCount * 1.0;
-        touchedRegions.add(lib.region);
+      if (meta.region && regionStats[meta.region]) {
+        regionStats[meta.region].effectiveSets += setsCount * 1.0;
+        touchedRegions.add(meta.region);
       }
 
-      (lib.secondary || []).forEach(sec => {
+      (meta.secondary || []).forEach(sec => {
         if (!stats[sec]) return;
         stats[sec].effectiveSets += setsCount * 0.5;
         touchedMuscles.add(sec);
-        if (lib.primary === 'fullbody') {
-          stats[sec].exerciseCounts[lib.name] = (stats[sec].exerciseCounts[lib.name] || 0) + setsCount;
+        if (meta.primary === 'fullbody') {
+          stats[sec].exerciseCounts[meta.name] = (stats[sec].exerciseCounts[meta.name] || 0) + setsCount;
         }
       });
     });
@@ -368,12 +382,13 @@ export function getTrackedExercises(history = []) {
   const counts = {};
   (history || []).forEach(sess => {
     (sess.exercises || []).forEach(ex => {
-      const id = resolveExerciseId(ex.libId) || ex.name;
-      const lib = EXERCISES_BY_ID[id];
+      const isCustom = String(ex.libId || '').startsWith('custom_');
+      const id = isCustom ? ex.libId : (resolveExerciseId(ex.libId) || ex.name);
+      const lib = !isCustom ? EXERCISES_BY_ID[id] : null;
       if (ex.isTimed || lib?.modality === 'isometric') return;
       const hasWeight = (ex.sets || []).some(s => (parseFloat(s.weight) || 0) > 0 && (parseFloat(s.reps) || 0) > 0);
       if (!hasWeight) return;
-      if (!counts[id]) counts[id] = { id, name: lib ? lib.name : ex.name, sessions: 0 };
+      if (!counts[id]) counts[id] = { id, name: isCustom ? ex.name : (lib ? lib.name : ex.name), sessions: 0 };
       counts[id].sessions += 1;
     });
   });
@@ -390,7 +405,8 @@ export function computeExerciseProgression(history = [], exerciseId, rangeKey = 
     let maxW = 0;
     let max1RM = 0;
     (sess.exercises || []).forEach(ex => {
-      const id = resolveExerciseId(ex.libId) || ex.name;
+      const isCustom = String(ex.libId || '').startsWith('custom_');
+      const id = isCustom ? ex.libId : (resolveExerciseId(ex.libId) || ex.name);
       if (id !== exerciseId) return;
       (ex.sets || []).forEach(s => {
         const w = parseFloat(String(s.weight ?? '').replace(',', '.')) || 0;
@@ -573,8 +589,8 @@ export function renderWeeklyVolumeChartSVG(weeks, mode = 'kg') {
     const rawVal = Math.round(maxVal * frac);
     const label = mode === 'kg' && rawVal >= 1000 ? `${(rawVal / 1000).toFixed(1)}k` : String(rawVal);
     return `
-      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="#242933" stroke-dasharray="3 3"/>
-      <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="#8B95A5" font-size="9">${label}</text>
+      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-dasharray="3 3"/>
+      <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--text-secondary)" font-size="9">${label}</text>
     `;
   }).join('');
 
@@ -595,8 +611,8 @@ export function renderWeeklyVolumeChartSVG(weeks, mode = 'kg') {
       <g>
         ${gymV > 0 ? `<rect x="${x.toFixed(1)}" y="${gymY.toFixed(1)}" width="${barW.toFixed(1)}" height="${gymH.toFixed(1)}" rx="3" fill="#3B82F6"/>` : ''}
         ${casaV > 0 ? `<rect x="${x.toFixed(1)}" y="${casaY.toFixed(1)}" width="${barW.toFixed(1)}" height="${casaH.toFixed(1)}" rx="3" fill="#10B981"/>` : ''}
-        ${topLabel ? `<text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(10, casaY - 4).toFixed(1)}" text-anchor="middle" fill="#CBD5E1" font-size="8.5" font-weight="600">${topLabel}</text>` : ''}
-        <text x="${(x + barW / 2).toFixed(1)}" y="${h - 7}" text-anchor="middle" fill="#8B95A5" font-size="8.5">${wk.label}</text>
+        ${topLabel ? `<text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(10, casaY - 4).toFixed(1)}" text-anchor="middle" fill="var(--text-primary)" font-size="8.5" font-weight="600">${topLabel}</text>` : ''}
+        <text x="${(x + barW / 2).toFixed(1)}" y="${h - 7}" text-anchor="middle" fill="var(--text-secondary)" font-size="8.5">${wk.label}</text>
       </g>
     `;
   }).join('');
@@ -638,20 +654,20 @@ export function renderStrengthChartSVG(points) {
     const val = Math.round(minV + range * f);
     const y = getY(val);
     return `
-      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="#242933" stroke-dasharray="3 3"/>
-      <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="#8B95A5" font-size="9">${val}</text>
+      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-dasharray="3 3"/>
+      <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--text-secondary)" font-size="9">${val}</text>
     `;
   }).join('');
 
   const xLabels = points.length <= 5
-    ? points.map((p, i) => `<text x="${getX(i).toFixed(1)}" y="${h - 7}" text-anchor="middle" fill="#8B95A5" font-size="8.5">${p.date.slice(5)}</text>`).join('')
+    ? points.map((p, i) => `<text x="${getX(i).toFixed(1)}" y="${h - 7}" text-anchor="middle" fill="var(--text-secondary)" font-size="8.5">${p.date.slice(5)}</text>`).join('')
     : [0, Math.floor(points.length / 2), points.length - 1].map(i =>
-        `<text x="${getX(i).toFixed(1)}" y="${h - 7}" text-anchor="middle" fill="#8B95A5" font-size="8.5">${points[i].date.slice(5)}</text>`
+        `<text x="${getX(i).toFixed(1)}" y="${h - 7}" text-anchor="middle" fill="var(--text-secondary)" font-size="8.5">${points[i].date.slice(5)}</text>`
       ).join('');
 
   const dots = points.map((p, i) => `
-    <circle cx="${getX(i).toFixed(1)}" cy="${getY(p.est1RM).toFixed(1)}" r="3.4" fill="#F59E0B" stroke="#0B0D10" stroke-width="1.2"/>
-    <circle cx="${getX(i).toFixed(1)}" cy="${getY(p.maxWeight).toFixed(1)}" r="3" fill="#3B82F6" stroke="#0B0D10" stroke-width="1.2"/>
+    <circle cx="${getX(i).toFixed(1)}" cy="${getY(p.est1RM).toFixed(1)}" r="3.4" fill="#F59E0B" stroke="var(--bg-card)" stroke-width="1.2"/>
+    <circle cx="${getX(i).toFixed(1)}" cy="${getY(p.maxWeight).toFixed(1)}" r="3" fill="#3B82F6" stroke="var(--bg-card)" stroke-width="1.2"/>
   `).join('');
 
   return `
@@ -694,19 +710,19 @@ export function renderWeightChartSVG(series) {
     const val = minV + range * f;
     const y = getY(val);
     return `
-      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="#242933" stroke-dasharray="3 3"/>
-      <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="#8B95A5" font-size="9">${val.toFixed(1)}</text>
+      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-dasharray="3 3"/>
+      <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--text-secondary)" font-size="9">${val.toFixed(1)}</text>
     `;
   }).join('');
 
   const xLabels = series.length <= 5
-    ? series.map((s, i) => `<text x="${getX(i).toFixed(1)}" y="${h - 7}" text-anchor="middle" fill="#8B95A5" font-size="8.5">${s.date.slice(5)}</text>`).join('')
+    ? series.map((s, i) => `<text x="${getX(i).toFixed(1)}" y="${h - 7}" text-anchor="middle" fill="var(--text-secondary)" font-size="8.5">${s.date.slice(5)}</text>`).join('')
     : [0, Math.floor(series.length / 2), series.length - 1].map(i =>
-        `<text x="${getX(i).toFixed(1)}" y="${h - 7}" text-anchor="middle" fill="#8B95A5" font-size="8.5">${series[i].date.slice(5)}</text>`
+        `<text x="${getX(i).toFixed(1)}" y="${h - 7}" text-anchor="middle" fill="var(--text-secondary)" font-size="8.5">${series[i].date.slice(5)}</text>`
       ).join('');
 
   const dots = series.map((s, i) =>
-    `<circle cx="${getX(i).toFixed(1)}" cy="${getY(s.kg).toFixed(1)}" r="2.8" fill="#8B95A5" stroke="#0B0D10" stroke-width="1"/>`
+    `<circle cx="${getX(i).toFixed(1)}" cy="${getY(s.kg).toFixed(1)}" r="2.8" fill="var(--text-secondary)" stroke="var(--bg-card)" stroke-width="1"/>`
   ).join('');
 
   return `
@@ -1041,6 +1057,322 @@ export function computeFriendsFeed(groupSummaries = [], rangeKey = '30') {
     items: finalItems,
     shareText: shareLines.join('\n')
   };
+}
+
+/* ============================================================================
+   PERFIL DE ENTRENO (DESCRIPCIONES REALES) Y GRÁFICOS EXTRA (AMIGOS + PROGRESO)
+   ============================================================================ */
+const WEEKDAY_FULL_PLURAL = ['los lunes', 'los martes', 'los miércoles', 'los jueves', 'los viernes', 'los sábados', 'los domingos'];
+const WEEKDAY_SHORT = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+
+/**
+ * Genera descripciones reales del perfil de entrenamiento de un usuario según sus datos.
+ * Ej: "No le gusta entrenar los viernes", "Suele poner mucho peso y pocas reps", "Nunca hizo un ejercicio isométrico".
+ */
+export function computeProfileTraits(profileState) {
+  const history = profileState?.history || [];
+  if (history.length === 0) {
+    return ['Todavía no registró entrenamientos para armar su perfil.'];
+  }
+
+  const traits = [];
+  const weekdayCounts = [0, 0, 0, 0, 0, 0, 0]; // 0=Lun .. 6=Dom
+  let weightedSets = 0;
+  let totalReps = 0;
+  let isoCount = 0;
+  let gymCount = 0;
+  let casaCount = 0;
+  let durSum = 0;
+  let durCount = 0;
+  const exFreq = {};
+
+  history.forEach(sess => {
+    const d = new Date(sess.date);
+    if (!Number.isNaN(d.getTime())) {
+      const idx = (d.getDay() + 6) % 7;
+      weekdayCounts[idx] += 1;
+    }
+    if (sess.env === 'casa') casaCount += 1;
+    else gymCount += 1;
+
+    if (sess.durationSec && sess.durationSec >= 300) {
+      durSum += sess.durationSec;
+      durCount += 1;
+    }
+
+    (sess.exercises || []).forEach(ex => {
+      const lib = EXERCISES_BY_ID[resolveExerciseId(ex.baseLibId || ex.libId)];
+      const isIso = ex.isTimed || lib?.modality === 'isometric';
+      if (isIso) {
+        isoCount += 1;
+      } else {
+        (ex.sets || []).forEach(st => {
+          const w = parseFloat(st.weight) || 0;
+          const r = parseFloat(st.reps) || 0;
+          if (w > 0 && r > 0) {
+            weightedSets += 1;
+            totalReps += r;
+          }
+        });
+      }
+      const exName = ex.name || lib?.name;
+      if (exName) exFreq[exName] = (exFreq[exName] || 0) + 1;
+    });
+  });
+
+  // 1) Estilo de carga y repeticiones
+  if (weightedSets >= 3) {
+    const avgReps = totalReps / weightedSets;
+    if (avgReps <= 7.5) {
+      traits.push(`Suele poner mucho peso y pocas reps (prom. ${avgReps.toFixed(1)} reps).`);
+    } else if (avgReps >= 13) {
+      traits.push(`Prefiere altas repeticiones y bombeo (prom. ${avgReps.toFixed(1)} reps).`);
+    } else {
+      traits.push(`Clásico de hipertrofia: promedia ${avgReps.toFixed(1)} reps por serie.`);
+    }
+  }
+
+  // 2) Hábito por día de la semana (días evitados o favoritos)
+  if (history.length >= 3) {
+    // Priorizar detectar viernes/lunes evitados si tiene 0 sesiones en días hábiles
+    const workdaysZero = [4, 0, 2, 1, 3].filter(i => weekdayCounts[i] === 0);
+    if (workdaysZero.length > 0 && workdaysZero.length <= 3) {
+      traits.push(`No le gusta entrenar ${WEEKDAY_FULL_PLURAL[workdaysZero[0]]}.`);
+    } else {
+      const maxDayCount = Math.max(...weekdayCounts);
+      const favIdx = weekdayCounts.indexOf(maxDayCount);
+      if (maxDayCount >= 2) {
+        traits.push(`Su día más fijo para entrenar son ${WEEKDAY_FULL_PLURAL[favIdx]}.`);
+      }
+    }
+  }
+
+  // 3) Isométricos
+  if (isoCount === 0) {
+    traits.push('Nunca hizo un ejercicio isométrico.');
+  } else if (isoCount >= 3) {
+    traits.push(`Incluye isométricos seguido (${isoCount} veces).`);
+  }
+
+  // 4) Balance tren superior vs piernas
+  const { stats } = computeMuscleMetrics(history, 'all');
+  const upperSets = (stats.pecho?.effectiveSets || 0) + (stats.espalda?.effectiveSets || 0) +
+    (stats.hombros?.effectiveSets || 0) + (stats.biceps?.effectiveSets || 0) + (stats.triceps?.effectiveSets || 0);
+  const legSets = (stats.cuadriceps?.effectiveSets || 0) + (stats.isquios?.effectiveSets || 0) +
+    (stats.gluteos?.effectiveSets || 0) + (stats.gemelos?.effectiveSets || 0);
+  const totalMuscleSets = upperSets + legSets;
+  if (totalMuscleSets >= 4) {
+    const legRatio = legSets / totalMuscleSets;
+    if (legRatio < 0.15) traits.push('Prioriza casi todo en tren superior.');
+    else if (legRatio >= 0.36) traits.push('No negocia nunca el día de pierna.');
+  }
+
+  // 5) Entorno o duración o ejercicio favorito
+  if (history.length >= 3 && casaCount === 0) {
+    traits.push('100% gimnasio comercial, cero sesiones en casa.');
+  } else if (casaCount >= 2 && gymCount >= 2) {
+    traits.push('Híbrido real: alterna gimnasio y entrenos en casa.');
+  } else if (durCount >= 2) {
+    const avgMin = Math.round(durSum / durCount / 60);
+    if (avgMin >= 65) traits.push(`Sesiones maratónicas: promedia ${avgMin} min.`);
+    else if (avgMin <= 35) traits.push(`Entrenos rápidos y al grano (prom. ${avgMin} min).`);
+  }
+
+  const favEx = Object.entries(exFreq).sort((a, b) => b[1] - a[1])[0];
+  if (favEx && favEx[1] >= 2 && traits.length < 4) {
+    traits.push(`Su ejercicio más repetido es ${favEx[0]}.`);
+  }
+
+  return traits.slice(0, 4);
+}
+
+/**
+ * Gráfico Radar SVG de 6 ejes comparando balance muscular: Vos (azul) vs Amigo (verde).
+ */
+export function renderFriendRadarSVG(meSummary, friendSummary) {
+  const axes = [
+    { label: 'Pecho', get: s => s.muscleStats.pecho?.effectiveSets || 0 },
+    { label: 'Espalda', get: s => s.muscleStats.espalda?.effectiveSets || 0 },
+    { label: 'Hombros', get: s => s.muscleStats.hombros?.effectiveSets || 0 },
+    { label: 'Brazos', get: s => (s.muscleStats.biceps?.effectiveSets || 0) + (s.muscleStats.triceps?.effectiveSets || 0) },
+    { label: 'Piernas', get: s => (s.muscleStats.cuadriceps?.effectiveSets || 0) + (s.muscleStats.isquios?.effectiveSets || 0) + (s.muscleStats.gluteos?.effectiveSets || 0) },
+    { label: 'Abs', get: s => s.muscleStats.core?.effectiveSets || 0 }
+  ];
+
+  const myVals = axes.map(a => a.get(meSummary));
+  const frVals = axes.map(a => a.get(friendSummary));
+  const maxVal = Math.max(1, ...myVals, ...frVals);
+
+  if (myVals.every(v => v === 0) && frVals.every(v => v === 0)) {
+    return `<div class="chart-empty">Cuando alguno registre entrenamientos aparecerá el radar muscular comparativo.</div>`;
+  }
+
+  const cx = 160;
+  const cy = 96;
+  const rMax = 64;
+  const n = axes.length;
+  const pt = (idx, frac) => {
+    const ang = -Math.PI / 2 + (idx * 2 * Math.PI) / n;
+    return [cx + Math.cos(ang) * rMax * frac, cy + Math.sin(ang) * rMax * frac];
+  };
+
+  const rings = [0.33, 0.66, 1].map(f => {
+    const pts = axes.map((_, i) => pt(i, f).map(v => v.toFixed(1)).join(',')).join(' ');
+    return `<polygon points="${pts}" fill="none" stroke="var(--border)" stroke-width="1"/>`;
+  }).join('');
+
+  const spokes = axes.map((ax, i) => {
+    const [x2, y2] = pt(i, 1);
+    const [lx, ly] = pt(i, 1.24);
+    return `
+      <line x1="${cx}" y1="${cy}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="var(--border)" stroke-width="0.9"/>
+      <text x="${lx.toFixed(1)}" y="${(ly + 3).toFixed(1)}" text-anchor="middle" fill="var(--text-secondary)" font-size="9.5" font-weight="700">${ax.label}</text>
+    `;
+  }).join('');
+
+  const polyPts = vals => vals.map((v, i) => pt(i, Math.max(0.06, v / maxVal)).map(n2 => n2.toFixed(1)).join(',')).join(' ');
+
+  return `
+    <svg class="chart-svg" viewBox="0 0 320 192" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Radar comparativo de balance muscular">
+      ${rings}
+      ${spokes}
+      <polygon points="${polyPts(myVals)}" fill="#3B82F6" fill-opacity="0.26" stroke="#3B82F6" stroke-width="2"/>
+      <polygon points="${polyPts(frVals)}" fill="#10B981" fill-opacity="0.24" stroke="#10B981" stroke-width="2"/>
+    </svg>
+  `;
+}
+
+/**
+ * Gráfico de barras agrupadas: Volumen semanal comparativo Vos vs Amigo (últimas 6 semanas).
+ */
+export function renderFriendWeeklyCompareSVG(myHistory = [], friendHistory = [], rangeKey = '30') {
+  const myWeeks = computeWeeklyVolume(myHistory, rangeKey === 'all' ? '90' : '30').slice(-6);
+  const frWeeks = computeWeeklyVolume(friendHistory, rangeKey === 'all' ? '90' : '30').slice(-6);
+
+  const myTotals = myWeeks.map(w => w.gymKg + w.casaKg);
+  const frTotals = frWeeks.map(w => w.gymKg + w.casaKg);
+  const maxVal = Math.max(500, ...myTotals, ...frTotals);
+
+  if (myTotals.every(v => v === 0) && frTotals.every(v => v === 0)) {
+    return `<div class="chart-empty">Sin volumen semanal registrado todavía para comparar.</div>`;
+  }
+
+  const w = 340;
+  const h = 158;
+  const padL = 36;
+  const padR = 10;
+  const padT = 14;
+  const padB = 26;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const step = plotW / myWeeks.length;
+  const barW = Math.min(14, Math.max(7, step * 0.28));
+
+  const grid = [0, 0.5, 1].map(f => {
+    const y = padT + plotH - f * plotH;
+    const raw = Math.round(maxVal * f);
+    const lbl = raw >= 1000 ? `${(raw / 1000).toFixed(1)}k` : String(raw);
+    return `
+      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-dasharray="3 3"/>
+      <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--text-secondary)" font-size="9">${lbl}</text>
+    `;
+  }).join('');
+
+  const groups = myWeeks.map((wk, i) => {
+    const v1 = myTotals[i];
+    const v2 = frTotals[i];
+    const h1 = (v1 / maxVal) * plotH;
+    const h2 = (v2 / maxVal) * plotH;
+    const cx = padL + i * step + step / 2;
+    return `
+      <g>
+        ${v1 > 0 ? `<rect x="${(cx - barW - 1.5).toFixed(1)}" y="${(padT + plotH - h1).toFixed(1)}" width="${barW.toFixed(1)}" height="${h1.toFixed(1)}" rx="2.5" fill="#3B82F6"/>` : ''}
+        ${v2 > 0 ? `<rect x="${(cx + 1.5).toFixed(1)}" y="${(padT + plotH - h2).toFixed(1)}" width="${barW.toFixed(1)}" height="${h2.toFixed(1)}" rx="2.5" fill="#10B981"/>` : ''}
+        <text x="${cx.toFixed(1)}" y="${h - 7}" text-anchor="middle" fill="var(--text-secondary)" font-size="8.5">${wk.label}</text>
+      </g>
+    `;
+  }).join('');
+
+  return `
+    <svg class="chart-svg" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Volumen semanal comparativo">
+      ${grid}
+      ${groups}
+    </svg>
+  `;
+}
+
+/**
+ * Gráfico de barras Lun–Dom: muestra qué días de la semana entrena cada uno (solo o comparativo).
+ */
+export function renderWeekdayChartSVG(myHistory = [], friendHistory = null) {
+  const countDays = hist => {
+    const arr = [0, 0, 0, 0, 0, 0, 0];
+    (hist || []).forEach(s => {
+      const d = new Date(s.date);
+      if (!Number.isNaN(d.getTime())) arr[(d.getDay() + 6) % 7] += 1;
+    });
+    return arr;
+  };
+
+  const c1 = countDays(myHistory);
+  const c2 = friendHistory ? countDays(friendHistory) : null;
+  const maxVal = Math.max(1, ...c1, ...(c2 || [0]));
+
+  if (c1.every(v => v === 0) && (!c2 || c2.every(v => v === 0))) {
+    return `<div class="chart-empty">Registrá entrenamientos para ver qué días de la semana entrenás más.</div>`;
+  }
+
+  const w = 340;
+  const h = 136;
+  const padL = 24;
+  const padR = 10;
+  const padT = 16;
+  const padB = 24;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const step = plotW / 7;
+
+  const grid = [0, 1].map(f => {
+    const y = padT + plotH - f * plotH;
+    const val = Math.round(maxVal * f);
+    return `
+      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-dasharray="3 3"/>
+      <text x="${padL - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--text-secondary)" font-size="9">${val}</text>
+    `;
+  }).join('');
+
+  const bars = WEEKDAY_SHORT.map((lbl, i) => {
+    const cx = padL + i * step + step / 2;
+    if (!c2) {
+      const bw = 20;
+      const bh = (c1[i] / maxVal) * plotH;
+      const y = padT + plotH - bh;
+      return `
+        <g>
+          ${c1[i] > 0 ? `<rect x="${(cx - bw / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw}" height="${bh.toFixed(1)}" rx="3" fill="var(--accent)"/>` : `<rect x="${(cx - bw / 2).toFixed(1)}" y="${(padT + plotH - 2).toFixed(1)}" width="${bw}" height="2" rx="1" fill="var(--border-strong)"/>`}
+          ${c1[i] > 0 ? `<text x="${cx.toFixed(1)}" y="${Math.max(10, y - 4).toFixed(1)}" text-anchor="middle" fill="var(--text-primary)" font-size="8.5" font-weight="700">${c1[i]}</text>` : ''}
+          <text x="${cx.toFixed(1)}" y="${h - 6}" text-anchor="middle" fill="var(--text-secondary)" font-size="9">${lbl}</text>
+        </g>
+      `;
+    }
+    const bw = 11;
+    const h1 = (c1[i] / maxVal) * plotH;
+    const h2 = (c2[i] / maxVal) * plotH;
+    return `
+      <g>
+        ${c1[i] > 0 ? `<rect x="${(cx - bw - 1.5).toFixed(1)}" y="${(padT + plotH - h1).toFixed(1)}" width="${bw}" height="${h1.toFixed(1)}" rx="2.5" fill="#3B82F6"/>` : ''}
+        ${c2[i] > 0 ? `<rect x="${(cx + 1.5).toFixed(1)}" y="${(padT + plotH - h2).toFixed(1)}" width="${bw}" height="${h2.toFixed(1)}" rx="2.5" fill="#10B981"/>` : ''}
+        <text x="${cx.toFixed(1)}" y="${h - 6}" text-anchor="middle" fill="var(--text-secondary)" font-size="9">${lbl}</text>
+      </g>
+    `;
+  }).join('');
+
+  return `
+    <svg class="chart-svg" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Entrenamientos por día de la semana">
+      ${grid}
+      ${bars}
+    </svg>
+  `;
 }
 
 function escapeHTML(str) {

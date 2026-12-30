@@ -20,19 +20,15 @@ import { svgIcon } from './icons.js';
 import { renderAnatomySVG } from './svg.js';
 import {
   ACTIVE_PROFILE_KEY,
-  GAS_SCRIPT_CODE,
   PROFILES_KEY,
   STORAGE_KEY,
   SyncManager,
-  getSheetUrlSource,
-  isValidSheetUrl,
+  THEME_KEY,
   normalizeProfileId,
   profileStateKey,
-  resolveSheetUrl,
   safeGetItem,
   safeRemoveItem,
-  safeSetItem,
-  saveOverrideSheetUrl
+  safeSetItem
 } from './sync.js';
 import {
   DEFAULT_HOME_EQUIPMENT,
@@ -55,12 +51,16 @@ import {
   computeFriendsFeed,
   computeMuscleMetrics,
   computeProfileSummary,
+  computeProfileTraits,
   computeWeeklyVolume,
   computeWeightSeries,
   getTrackedExercises,
+  renderFriendRadarSVG,
+  renderFriendWeeklyCompareSVG,
   renderHeatmapPanelHTML,
   renderMuscleDistributionHTML,
   renderStrengthChartSVG,
+  renderWeekdayChartSVG,
   renderWeeklyVolumeChartSVG,
   renderWeightChartSVG
 } from './analytics.js';
@@ -112,11 +112,13 @@ function normalizeSlot(raw) {
   const altIds = Array.isArray(raw?.altIds)
     ? raw.altIds.map(resolveExerciseId).filter(id => id && id !== resolvedId)
     : [];
+  const customName = typeof raw?.customName === 'string' ? raw.customName.trim().slice(0, 60) : '';
 
   return {
     slotId: raw?.slotId || `slot_${Math.random().toString(36).slice(2, 8)}`,
     libId: resolvedId,
     todayLibId: resolvedToday && resolvedToday !== resolvedId ? resolvedToday : null,
+    customName,
     setsCount,
     target,
     restSec,
@@ -124,6 +126,21 @@ function normalizeSlot(raw) {
     isoDefaultSec: parseInt(raw?.isoDefaultSec, 10) || extractIsoSeconds(target),
     locked: !!raw?.locked
   };
+}
+
+function getSlotDisplayName(slot, baseEx) {
+  const custom = (slot?.customName || '').trim();
+  if (custom && !slot?.todayLibId) return custom;
+  return baseEx?.name || 'Ejercicio';
+}
+
+function getSlotPerfKey(slot) {
+  const custom = (slot?.customName || '').trim();
+  if (custom && !slot?.todayLibId) {
+    const slug = normalizeProfileId(custom);
+    if (slug) return `custom_${slug}`;
+  }
+  return slot.todayLibId || slot.libId;
 }
 
 function normalizeRoutine(rawRoutine) {
@@ -220,15 +237,20 @@ function mergeStateSafely(parsed) {
     ? parsed.history.map(sess => ({
         ...sess,
         exercises: (sess.exercises || []).map(ex => {
-          const rid = resolveExerciseId(ex.libId) || ex.libId;
-          const lib = rid ? EXERCISES_BY_ID[rid] : null;
+          const isCustom = String(ex.libId || '').startsWith('custom_');
+          const rid = isCustom ? ex.libId : (resolveExerciseId(ex.libId) || ex.libId);
+          const baseRid = resolveExerciseId(ex.baseLibId || (!isCustom ? rid : null));
+          const lib = baseRid ? EXERCISES_BY_ID[baseRid] : null;
+          const primary = ex.primary || lib?.primary;
           return {
             ...ex,
             libId: rid,
+            ...(baseRid ? { baseLibId: baseRid } : {}),
             name: ex.name || lib?.name || 'Ejercicio',
-            primary: lib?.primary || ex.primary,
-            muscle: lib ? MUSCLE_LABELS[lib.primary] : ex.muscle,
-            isTimed: ex.isTimed ?? (lib?.modality === 'isometric')
+            primary,
+            region: ex.region || lib?.region || null,
+            muscle: primary ? (MUSCLE_LABELS[primary] || ex.muscle) : ex.muscle,
+            isTimed: ex.isTimed ?? (!isCustom && lib?.modality === 'isometric')
           };
         })
       }))
@@ -700,6 +722,7 @@ function compactStateForSync(rawState) {
         slotId: sl.slotId,
         libId: sl.libId,
         ...(sl.todayLibId ? { todayLibId: sl.todayLibId } : {}),
+        ...(sl.customName ? { customName: sl.customName } : {}),
         setsCount: sl.setsCount,
         target: sl.target,
         restSec: sl.restSec,
@@ -745,12 +768,14 @@ function compactStateForSync(rawState) {
     completedSets: sess.completedSets || 0,
     totalVolume: sess.totalVolume || 0,
     exercises: (sess.exercises || []).map(ex => {
-      const inCatalog = !!(ex.libId && EXERCISES_BY_ID[ex.libId]);
+      const isCustom = String(ex.libId || '').startsWith('custom_');
+      const inCatalog = !isCustom && !!(ex.libId && EXERCISES_BY_ID[ex.libId]);
       return {
         ...(ex.libId ? { libId: ex.libId } : {}),
+        ...(ex.baseLibId && isCustom ? { baseLibId: ex.baseLibId } : {}),
         name: ex.name,
-        ...(!inCatalog && ex.primary ? { primary: ex.primary } : {}),
-        ...(!inCatalog && ex.muscle ? { muscle: ex.muscle } : {}),
+        ...((!inCatalog || isCustom) && ex.primary ? { primary: ex.primary } : {}),
+        ...((!inCatalog || isCustom) && ex.region ? { region: ex.region } : {}),
         ...(!inCatalog && ex.isTimed ? { isTimed: true } : {}),
         sets: (ex.sets || []).map(st => {
           const item = { weight: st.weight ?? 0, reps: st.reps ?? 0 };
@@ -952,43 +977,38 @@ const syncManager = new SyncManager({
   }
 });
 
-function updateSyncUI({ status, label, source, pending, lastSyncedAt, lastError }) {
+function applyTheme(theme) {
+  const mode = theme === 'light' ? 'light' : 'dark';
+  document.body.dataset.theme = mode;
+  safeSetItem(THEME_KEY, mode);
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) metaTheme.setAttribute('content', mode === 'light' ? '#F3F5F8' : '#0A0C10');
+  const btn = document.getElementById('headerThemeBtn');
+  if (btn) {
+    btn.innerHTML = svgIcon(mode === 'light' ? 'moon' : 'sun', 16);
+    btn.setAttribute('aria-label', mode === 'light' ? 'Activar modo oscuro' : 'Activar modo claro');
+    btn.setAttribute('title', mode === 'light' ? 'Modo oscuro' : 'Modo claro');
+  }
+  const toggle = document.getElementById('toggleLightTheme');
+  if (toggle) toggle.checked = mode === 'light';
+}
+
+function toggleTheme() {
+  const curr = document.body.dataset.theme === 'light' ? 'light' : 'dark';
+  applyTheme(curr === 'light' ? 'dark' : 'light');
+}
+
+function updateSyncUI({ status, label }) {
   const pill = document.getElementById('syncStatusPill');
   const textEl = document.getElementById('syncLabel');
-  const badge = document.getElementById('sheetsBadgeText');
-  const sourceEl = document.getElementById('sheetsSourceInfo');
-  if (!pill || !textEl) return;
-
+  if (!pill) return;
   pill.classList.remove('synced', 'syncing', 'offline');
   if (status === 'synced') pill.classList.add('synced');
   else if (status === 'syncing') pill.classList.add('syncing');
   else if (status === 'offline') pill.classList.add('offline');
-  textEl.textContent = label || 'Solo local';
-
-  if (badge) {
-    badge.textContent = label || (source === 'none' ? 'Sin configurar' : 'Conectado');
-    badge.style.color = status === 'synced'
-      ? '#6EE7B7'
-      : (status === 'syncing' ? '#FCD34D' : 'var(--text-secondary)');
-  }
-
-  if (sourceEl) {
-    const timeNote = lastSyncedAt
-      ? ` Última sync: ${new Date(lastSyncedAt).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}.`
-      : '';
-    const errNote = lastError ? ` Detalle: ${escapeHTML(lastError)}.` : '';
-
-    if (source === 'config') {
-      sourceEl.innerHTML = 'Conectado automáticamente con la URL fija de <code>js/config.js</code>.' +
-        (pending ? ' Hay cambios pendientes de subir (reintento automático activo).' : ' Auto-sincronización activa.') +
-        timeNote + errNote;
-    } else if (source === 'override') {
-      sourceEl.innerHTML = 'Atención: este navegador tiene una URL manual guardada que sobreescribe <code>js/config.js</code>. Tocá "Usar config.js" para volver a la fija.' +
-        timeNote + errNote;
-    } else {
-      sourceEl.innerHTML = 'Pegá tu URL <code>/exec</code> en <code>js/config.js</code> para sincronización permanente en GitHub Pages, o ingresala acá para probarla.';
-    }
-  }
+  const cleanLabel = label || 'Sincronizado';
+  pill.setAttribute('title', cleanLabel);
+  if (textEl) textEl.textContent = cleanLabel;
 }
 
 /* ============================================================================
@@ -1307,11 +1327,13 @@ function renderTrainView() {
   listEl.innerHTML = day.slots.map(slot => {
     const effLibId = slot.todayLibId || slot.libId;
     const ex = getExerciseById(effLibId) || EXERCISES[0];
+    const displayName = getSlotDisplayName(slot, ex);
+    const perfKey = getSlotPerfKey(slot);
     const sets = ensureActiveSets(rut.id, day.id, slot.slotId, slot.setsCount);
     const allDone = sets.length > 0 && sets.every(s => s.done);
     const isGuideOpen = openGuides.has(slot.slotId);
     const isTempChanged = !!slot.todayLibId && slot.todayLibId !== slot.libId;
-    const prevSets = state.lastPerformance[effLibId] || [];
+    const prevSets = state.lastPerformance[perfKey] || [];
     const isTimed = ex.modality === 'isometric';
     const modMeta = MODALITY_META[ex.modality] || MODALITY_META.standard;
     const isoSec = slot.isoDefaultSec || extractIsoSeconds(slot.target) || 45;
@@ -1385,7 +1407,7 @@ function renderTrainView() {
               ${ex.modality !== 'standard' ? `<span class="modality-badge mod-${ex.modality}">${escapeHTML(modMeta.short)}</span>` : ''}
               ${isTempChanged ? `<span class="alt-active-badge">Solo hoy</span>` : ''}
             </div>
-            <h3 class="exercise-name">${escapeHTML(ex.name)}</h3>
+            <h3 class="exercise-name">${escapeHTML(displayName)}</h3>
             <div class="exercise-target tabular">
               ${sets.length} series x ${escapeHTML(slot.target)} · Descanso ${formatMMSS(slot.restSec)}
             </div>
@@ -1560,18 +1582,20 @@ function attachTrainListeners(routineId, day) {
       const setObj = sets[idx];
       const effLibId = slot.todayLibId || slot.libId;
       const ex = getExerciseById(effLibId) || EXERCISES[0];
+      const displayName = getSlotDisplayName(slot, ex);
+      const perfKey = getSlotPerfKey(slot);
 
       setObj.done = !setObj.done;
       if (setObj.done) {
         startSessionTimer();
-        const hitPR = ex.modality !== 'isometric' && checkLivePR(effLibId, setObj.weight, setObj.reps);
+        const hitPR = ex.modality !== 'isometric' && checkLivePR(perfKey, setObj.weight, setObj.reps);
         setObj.isPR = hitPR;
         if (hitPR) {
           playBeep(880, 0.14, 3);
-          showToast(`Nuevo PR en ${ex.name}`, true);
+          showToast(`Nuevo PR en ${displayName}`, true);
         }
         if (state.settings.autoRest) {
-          startRestTimer(slot.restSec, ex.name);
+          startRestTimer(slot.restSec, displayName);
         }
       } else {
         setObj.isPR = false;
@@ -1624,12 +1648,14 @@ function finishWorkout() {
   day.slots.forEach(slot => {
     const effLibId = slot.todayLibId || slot.libId;
     const ex = getExerciseById(effLibId) || EXERCISES[0];
+    const displayName = getSlotDisplayName(slot, ex);
+    const perfKey = getSlotPerfKey(slot);
     const sets = ensureActiveSets(rut.id, day.id, slot.slotId, slot.setsCount);
     const doneSets = sets.filter(s => s.done);
     if (doneSets.length > 0) {
       completedSets += doneSets.length;
       usedIds.push(effLibId);
-      state.lastPerformance[effLibId] = sets.map(s => ({ weight: s.weight, reps: s.reps }));
+      state.lastPerformance[perfKey] = sets.map(s => ({ weight: s.weight, reps: s.reps }));
 
       const isTimed = ex.modality === 'isometric';
       const setsSummary = doneSets.map(s => {
@@ -1640,9 +1666,11 @@ function finishWorkout() {
       });
 
       recordedExercises.push({
-        libId: effLibId,
-        name: ex.name,
+        libId: perfKey,
+        baseLibId: effLibId,
+        name: displayName,
         primary: ex.primary,
+        region: ex.region || null,
         muscle: MUSCLE_LABELS[ex.primary] || ex.primary,
         modality: ex.modality,
         isTimed,
@@ -1900,7 +1928,7 @@ function renderRoutinesView() {
               return `
                 <div class="builder-slot-row ${slot.locked ? 'locked' : ''}">
                   <div class="builder-slot-info">
-                    <div class="builder-slot-name">${idx + 1}. ${escapeHTML(ex.name)}</div>
+                    <div class="builder-slot-name">${idx + 1}. ${escapeHTML(getSlotDisplayName(slot, ex))}</div>
                     <div class="builder-slot-meta">
                       <span>${escapeHTML(MUSCLE_LABELS[ex.primary])}</span>
                       <span>· ${slot.setsCount}x ${escapeHTML(slot.target)}</span>
@@ -2436,6 +2464,7 @@ function renderProgressView() {
   }
 
   renderWeightSection();
+  document.getElementById('progressWeekdayChart').innerHTML = renderWeekdayChartSVG(state.history);
   document.getElementById('muscleDistContainer').innerHTML = renderMuscleDistributionHTML(stats);
 }
 
@@ -2688,12 +2717,17 @@ function renderFriendsView() {
 
   // Ranking del grupo (Vos + tus amigos)
   const groupSummaries = [
-    { meta: meMeta, summary: computeProfileSummary(meMeta, state, friendsUI.range), isMe: true },
-    ...friendProfiles.map(fp => ({
-      meta: fp,
-      summary: computeProfileSummary(fp, loadProfileState(fp.id), friendsUI.range),
-      isMe: false
-    }))
+    { meta: meMeta, pState: state, summary: computeProfileSummary(meMeta, state, friendsUI.range), traits: computeProfileTraits(state), isMe: true },
+    ...friendProfiles.map(fp => {
+      const fState = loadProfileState(fp.id);
+      return {
+        meta: fp,
+        pState: fState,
+        summary: computeProfileSummary(fp, fState, friendsUI.range),
+        traits: computeProfileTraits(fState),
+        isMe: false
+      };
+    })
   ].sort((a, b) => {
     if (b.summary.gymDays !== a.summary.gymDays) return b.summary.gymDays - a.summary.gymDays;
     if (b.summary.totalSets !== a.summary.totalSets) return b.summary.totalSets - a.summary.totalSets;
@@ -2766,6 +2800,11 @@ function renderFriendsView() {
           <span class="focus-pill strong">Más entrena: ${escapeHTML(mostText)}</span>
           <span class="focus-pill weak">Menos entrena: ${escapeHTML(leastText)}</span>
         </div>
+        ${item.traits && item.traits.length ? `
+          <div class="friend-traits-list">
+            ${item.traits.slice(0, 3).map(t => `<div class="friend-trait-line">${escapeHTML(t)}</div>`).join('')}
+          </div>
+        ` : ''}
       </div>
     `;
   }).join('');
@@ -2812,8 +2851,11 @@ function renderFriendsView() {
   });
 
   const targetFriend = friendProfiles.find(p => p.id === friendsUI.selectedFriendId);
+  const friendState = loadProfileState(targetFriend.id);
   subEl.textContent = `${meMeta.name} vs ${targetFriend.name}`;
-  const cmp = computeFriendComparison(meMeta, state, targetFriend, loadProfileState(targetFriend.id), friendsUI.range);
+  const cmp = computeFriendComparison(meMeta, state, targetFriend, friendState, friendsUI.range);
+  const myTraits = computeProfileTraits(state);
+  const friendTraits = computeProfileTraits(friendState);
 
   const renderDualRow = (label, vMe, vFr, suffix = '') => {
     const maxV = Math.max(1, vMe, vFr);
@@ -2871,12 +2913,12 @@ function renderFriendsView() {
   bodyWrap.innerHTML = `
     <div class="h2h-banner">
       <div>
-        <div class="h2h-user-name" style="color:#93C5FD;">${escapeHTML(cmp.me.name)}</div>
+        <div class="h2h-user-name" style="color:var(--tone-blue);">${escapeHTML(cmp.me.name)}</div>
         <div class="h2h-user-sub">${cmp.me.prs.length} PRs registrados</div>
       </div>
       <span class="h2h-vs">VS</span>
       <div>
-        <div class="h2h-user-name" style="color:#6EE7B7;">${escapeHTML(cmp.friend.name)}</div>
+        <div class="h2h-user-name" style="color:var(--tone-green);">${escapeHTML(cmp.friend.name)}</div>
         <div class="h2h-user-sub">${cmp.friend.prs.length} PRs registrados</div>
       </div>
     </div>
@@ -2889,14 +2931,48 @@ function renderFriendsView() {
 
     <div class="h2h-focus-grid">
       <div class="h2h-focus-card">
-        <strong>${escapeHTML(cmp.me.name)}</strong>
-        <div class="h2h-focus-line">Más entrena: <span style="color:#6EE7B7; font-weight:700;">${cmp.me.mostTrained ? `${escapeHTML(cmp.me.mostTrained.label)} (${cmp.me.mostTrained.effectiveSets}s)` : '-'}</span></div>
-        <div class="h2h-focus-line">Menos entrena: <span style="color:#FCD34D; font-weight:700;">${cmp.me.leastTrained ? `${escapeHTML(cmp.me.leastTrained.label)} (${cmp.me.leastTrained.effectiveSets}s)` : '-'}</span></div>
+        <strong>Cómo entrena ${escapeHTML(cmp.me.name)}</strong>
+        ${myTraits.map(t => `<div class="h2h-focus-line">${escapeHTML(t)}</div>`).join('')}
       </div>
       <div class="h2h-focus-card">
-        <strong>${escapeHTML(cmp.friend.name)}</strong>
-        <div class="h2h-focus-line">Más entrena: <span style="color:#6EE7B7; font-weight:700;">${cmp.friend.mostTrained ? `${escapeHTML(cmp.friend.mostTrained.label)} (${cmp.friend.mostTrained.effectiveSets}s)` : '-'}</span></div>
-        <div class="h2h-focus-line">Menos entrena: <span style="color:#FCD34D; font-weight:700;">${cmp.friend.leastTrained ? `${escapeHTML(cmp.friend.leastTrained.label)} (${cmp.friend.leastTrained.effectiveSets}s)` : '-'}</span></div>
+        <strong>Cómo entrena ${escapeHTML(cmp.friend.name)}</strong>
+        ${friendTraits.map(t => `<div class="h2h-focus-line">${escapeHTML(t)}</div>`).join('')}
+      </div>
+    </div>
+
+    <div class="h2h-chart-section">
+      <div class="h2h-chart-title">
+        <span>Radar muscular comparativo</span>
+        <span class="heading-sub">6 grupos clave</span>
+      </div>
+      <div class="chart-box">${renderFriendRadarSVG(cmp.me, cmp.friend)}</div>
+      <div class="chart-legend-row">
+        <span class="chart-legend-item"><span class="dot gym"></span>${escapeHTML(cmp.me.name)}</span>
+        <span class="chart-legend-item"><span class="dot casa"></span>${escapeHTML(cmp.friend.name)}</span>
+      </div>
+    </div>
+
+    <div class="h2h-chart-section">
+      <div class="h2h-chart-title">
+        <span>Volumen semanal (kg)</span>
+        <span class="heading-sub">Últimas 6 semanas</span>
+      </div>
+      <div class="chart-box">${renderFriendWeeklyCompareSVG(state.history, friendState.history, friendsUI.range)}</div>
+      <div class="chart-legend-row">
+        <span class="chart-legend-item"><span class="dot gym"></span>${escapeHTML(cmp.me.name)}</span>
+        <span class="chart-legend-item"><span class="dot casa"></span>${escapeHTML(cmp.friend.name)}</span>
+      </div>
+    </div>
+
+    <div class="h2h-chart-section">
+      <div class="h2h-chart-title">
+        <span>Días de la semana preferidos</span>
+        <span class="heading-sub">Lun a Dom</span>
+      </div>
+      <div class="chart-box">${renderWeekdayChartSVG(state.history, friendState.history)}</div>
+      <div class="chart-legend-row">
+        <span class="chart-legend-item"><span class="dot gym"></span>${escapeHTML(cmp.me.name)}</span>
+        <span class="chart-legend-item"><span class="dot casa"></span>${escapeHTML(cmp.friend.name)}</span>
       </div>
     </div>
 
@@ -2965,11 +3041,13 @@ function openExercisePicker(dayId, slotId = null, forceScope = null) {
     document.getElementById('pickerSetsInput').value = sets.length || slot.setsCount;
     document.getElementById('pickerTargetInput').value = slot.target;
     document.getElementById('pickerRestInput').value = slot.restSec;
+    document.getElementById('pickerCustomNameInput').value = slot.customName || '';
   } else {
     pickerState.selectedLibId = EXERCISES[0].id;
     document.getElementById('pickerSetsInput').value = 3;
     document.getElementById('pickerTargetInput').value = '10-12 reps';
     document.getElementById('pickerRestInput').value = 90;
+    document.getElementById('pickerCustomNameInput').value = '';
   }
 
   document.querySelectorAll('#pickerScopeRow .scope-btn').forEach(b => {
@@ -3017,7 +3095,21 @@ function renderPickerList() {
   document.getElementById('pickerCountLine').textContent = `${filtered.length} de ${EXERCISES.length} ejercicios`;
   const listEl = document.getElementById('pickerLibraryList');
   if (filtered.length === 0) {
-    listEl.innerHTML = `<div style="padding:16px; text-align:center; font-size:12.5px; color:var(--text-secondary);">No se encontraron ejercicios con esos filtros.</div>`;
+    const rawQ = pickerState.query.trim();
+    listEl.innerHTML = `
+      <div style="padding:14px; text-align:center; font-size:12.5px; color:var(--text-secondary);">
+        <div>No está en el catálogo.</div>
+        ${rawQ ? `<button type="button" class="btn-solid mt-8" id="useSearchAsCustomBtn">Usar "${escapeHTML(rawQ)}" como ejercicio personalizado</button>` : ''}
+      </div>
+    `;
+    document.getElementById('useSearchAsCustomBtn')?.addEventListener('click', () => {
+      document.getElementById('pickerCustomNameInput').value = rawQ.slice(0, 60);
+      if (pickerState.muscleFilter !== 'all') {
+        const base = EXERCISES.find(e => e.primary === pickerState.muscleFilter);
+        if (base) pickerState.selectedLibId = base.id;
+      }
+      showToast('Nombre personalizado listo. Tocá Aplicar para guardarlo.');
+    });
     return;
   }
 
@@ -3071,6 +3163,7 @@ function applyPickerChanges() {
   const setsCount = Math.max(1, Math.min(12, parseInt(document.getElementById('pickerSetsInput').value, 10) || ex.defaultSets));
   const target = document.getElementById('pickerTargetInput').value.trim() || ex.defaultTarget;
   const restSec = Math.max(15, parseInt(document.getElementById('pickerRestInput').value, 10) || ex.defaultRest);
+  const customName = (document.getElementById('pickerCustomNameInput')?.value || '').trim().slice(0, 60);
 
   if (slotId) {
     const slot = day.slots.find(s => s.slotId === slotId);
@@ -3078,8 +3171,13 @@ function applyPickerChanges() {
     if (scope === 'fixed') {
       slot.libId = ex.id;
       slot.todayLibId = null;
+      slot.customName = customName;
     } else {
       slot.todayLibId = ex.id === slot.libId ? null : ex.id;
+      if (customName !== (slot.customName || '')) {
+        slot.customName = customName;
+        slot.todayLibId = null;
+      }
     }
     slot.setsCount = setsCount;
     slot.target = target;
@@ -3095,6 +3193,7 @@ function applyPickerChanges() {
       slotId: newSlotId,
       libId: ex.id,
       todayLibId: null,
+      customName,
       setsCount,
       target,
       restSec,
@@ -3118,11 +3217,9 @@ function applyPickerChanges() {
    ============================================================================ */
 function renderSettingsView() {
   updateProfileHeaderUI();
-  document.getElementById('sheetsUrlInput').value = resolveSheetUrl();
+  document.getElementById('toggleLightTheme').checked = document.body.dataset.theme === 'light';
   document.getElementById('toggleAutoRest').checked = !!state.settings.autoRest;
   document.getElementById('toggleSound').checked = !!state.settings.sound;
-  document.getElementById('gasCodePre').textContent = GAS_SCRIPT_CODE;
-  syncManager.initStatus();
 }
 
 function switchView(viewName) {
@@ -3153,7 +3250,7 @@ function switchView(viewName) {
       routines: 'Armador de Rutinas',
       progress: 'Progreso, PRs e Historial',
       friends: 'Amigos y Comparativa',
-      settings: 'Ajustes y Google Sheets'
+      settings: 'Ajustes'
     };
     const badges = {
       routines: 'RUTINAS',
@@ -3251,7 +3348,10 @@ async function copyText(text, okMsg = 'Copiado al portapapeles') {
    13. EVENT LISTENERS GLOBALES E INICIALIZACIÓN
    ============================================================================ */
 function bindEvents() {
-  document.getElementById('syncStatusPill').addEventListener('click', () => switchView('settings'));
+  document.getElementById('headerThemeBtn').addEventListener('click', toggleTheme);
+  document.getElementById('toggleLightTheme').addEventListener('change', e => {
+    applyTheme(e.target.checked ? 'light' : 'dark');
+  });
   document.getElementById('profilePillBtn').addEventListener('click', () => openProfileModal({ required: !activeProfileId }));
   document.getElementById('settingsSwitchProfileBtn').addEventListener('click', () => openProfileModal({ required: false }));
   document.getElementById('settingsLogoutBtn').addEventListener('click', logoutProfile);
@@ -3516,56 +3616,6 @@ function bindEvents() {
     syncManager.autoSyncOnSave();
   });
 
-  // Google Sheets Settings
-  document.getElementById('saveAndSyncSheetsBtn').addEventListener('click', async () => {
-    const url = document.getElementById('sheetsUrlInput').value.trim();
-    if (url && !isValidSheetUrl(url)) {
-      showToast('La URL debe empezar con https://script.google.com/');
-      return;
-    }
-    saveOverrideSheetUrl(url);
-    syncManager.initStatus();
-    if (!resolveSheetUrl()) {
-      showToast('Modo solo local activo');
-      return;
-    }
-    const res = await syncManager.push();
-    showToast(res.ok ? 'Sincronizado con Google Sheets' : 'Guardado pendiente (sin conexión)');
-  });
-
-  document.getElementById('clearOverrideUrlBtn').addEventListener('click', () => {
-    saveOverrideSheetUrl('');
-    document.getElementById('sheetsUrlInput').value = resolveSheetUrl();
-    syncManager.initStatus();
-    const src = getSheetUrlSource();
-    showToast(src === 'config' ? 'Usando URL fija de js/config.js' : 'URL personalizada borrada');
-  });
-
-  document.getElementById('pullSheetsBtn').addEventListener('click', async () => {
-    if (!resolveSheetUrl()) {
-      showToast('Configurá tu URL /exec primero');
-      return;
-    }
-    const res = await syncManager.pull();
-    showToast(res.ok ? 'Datos actualizados desde Drive' : 'No se pudo traer datos de Drive');
-  });
-
-  document.getElementById('pushSheetsBtn').addEventListener('click', async () => {
-    if (!resolveSheetUrl()) {
-      showToast('Configurá tu URL /exec primero');
-      return;
-    }
-    const res = await syncManager.push();
-    showToast(res.ok ? 'Datos subidos a Drive' : 'Sin conexión: quedó pendiente para auto-sync');
-  });
-
-  document.getElementById('toggleGasCodeBtn').addEventListener('click', () => {
-    document.getElementById('gasCodeBox').classList.toggle('open');
-  });
-  document.getElementById('copyGasCodeBtn').addEventListener('click', () => {
-    copyText(GAS_SCRIPT_CODE, 'Código de Apps Script copiado');
-  });
-
   // Preferences
   document.getElementById('toggleAutoRest').addEventListener('change', e => {
     state.settings.autoRest = e.target.checked;
@@ -3693,6 +3743,7 @@ function bindEvents() {
 }
 
 function init() {
+  applyTheme(safeGetItem(THEME_KEY) || 'dark');
   captureFriendInviteFromURL();
   bindEvents();
   updateProfileHeaderUI();

@@ -6,7 +6,7 @@
 import { MUSCLE_LABELS, SUB_REGION_LABELS } from '../data/exercises.js';
 
 export const HEATMAP_LEGEND = [
-  { label: '0', color: '#1E2430' },
+  { label: '0', color: 'var(--svg-empty)' },
   { label: 'Bajo', color: '#2563EB' },
   { label: 'Medio', color: '#10B981' },
   { label: 'Alto', color: '#F59E0B' },
@@ -15,10 +15,10 @@ export const HEATMAP_LEGEND = [
 
 export function getHeatColor(value, maxValue) {
   if (!value || value <= 0 || !maxValue || maxValue <= 0) {
-    return { fill: '#1E2430', stroke: '#333C4D', opacity: 1 };
+    return { fill: 'var(--svg-empty)', stroke: 'var(--svg-stroke)', opacity: 1 };
   }
   const ratio = Math.min(1, value / maxValue);
-  if (ratio <= 0.25) return { fill: '#2563EB', stroke: '#60A5FA', opacity: 0.85 };
+  if (ratio <= 0.25) return { fill: '#2563EB', stroke: '#60A5FA', opacity: 0.86 };
   if (ratio <= 0.55) return { fill: '#10B981', stroke: '#34D399', opacity: 0.88 };
   if (ratio <= 0.80) return { fill: '#F59E0B', stroke: '#FBBF24', opacity: 0.92 };
   return { fill: '#EF4444', stroke: '#F87171', opacity: 0.95 };
@@ -28,8 +28,8 @@ function buildBodyShapes(getAttr) {
   return `
     <!-- FRENTE -->
     <g>
-      <ellipse cx="55" cy="14" rx="7.5" ry="9" fill="#181D26" stroke="#2D3545" stroke-width="1"/>
-      <rect x="51" y="22.5" width="8" height="5" rx="2" fill="#181D26" stroke="#2D3545" stroke-width="0.9"/>
+      <ellipse cx="55" cy="14" rx="7.5" ry="9" fill="var(--svg-body)" stroke="var(--svg-stroke)" stroke-width="1"/>
+      <rect x="51" y="22.5" width="8" height="5" rx="2" fill="var(--svg-body)" stroke="var(--svg-stroke)" stroke-width="0.9"/>
       <!-- Trapecio frontal (Espalda media) -->
       <path d="M51 25 L39 30 L44 33 L51 28 Z" ${getAttr('espalda', 'espalda_media')}/>
       <path d="M59 25 L71 30 L66 33 L59 28 Z" ${getAttr('espalda', 'espalda_media')}/>
@@ -38,13 +38,10 @@ function buildBodyShapes(getAttr) {
       <path d="M71 30 C77 32, 79 38, 77 44 L71 42 Z" ${getAttr('hombros')}/>
 
       <!-- PECHO DIVIDIDO EN 3 SECCIONES (Superior / Medio / Inferior) -->
-      <!-- Pecho Superior -->
       <path d="M40 32.5 L54 32.5 L54 37.2 L39.5 37.2 Z" ${getAttr('pecho', 'pecho_superior')}/>
       <path d="M70 32.5 L56 32.5 L56 37.2 L70.5 37.2 Z" ${getAttr('pecho', 'pecho_superior')}/>
-      <!-- Pecho Medio -->
       <path d="M39.5 37.6 L54 37.6 L54 43 L39.4 42.6 Z" ${getAttr('pecho', 'pecho_medio')}/>
       <path d="M70.5 37.6 L56 37.6 L56 43 L70.6 42.6 Z" ${getAttr('pecho', 'pecho_medio')}/>
-      <!-- Pecho Inferior -->
       <path d="M39.6 43.2 L54 43.4 L54 47.4 C48 48.8, 42 47.5, 39.6 43.2 Z" ${getAttr('pecho', 'pecho_inferior')}/>
       <path d="M70.4 43.2 L56 43.4 L56 47.4 C62 48.8, 68 47.5, 70.4 43.2 Z" ${getAttr('pecho', 'pecho_inferior')}/>
 
@@ -55,44 +52,38 @@ function buildBodyShapes(getAttr) {
       <path d="M31 61 L36.5 62 L34 81 L29 80 Z" ${getAttr('antebrazos')}/>
       <path d="M79 61 L73.5 62 L76 81 L81 80 Z" ${getAttr('antebrazos')}/>
 
-      <!-- ABDOMINALES DIVIDIDOS EN 3 SECCIONES (Superior / Inferior / Oblicuos) -->
-      <!-- Oblicuos -->
+      <!-- ABDOMINALES DIVIDIDOS EN 3 SECCIONES -->
       <path d="M40 48.5 L46 49.5 L45 73 L41 72 Z" ${getAttr('core', 'core_oblicuos')}/>
       <path d="M70 48.5 L64 49.5 L65 73 L69 72 Z" ${getAttr('core', 'core_oblicuos')}/>
-      <!-- Abdomen Superior -->
       <rect x="47.5" y="49" width="6.5" height="6.8" rx="1.5" ${getAttr('core', 'core_superior')}/>
       <rect x="56" y="49" width="6.5" height="6.8" rx="1.5" ${getAttr('core', 'core_superior')}/>
       <rect x="47.5" y="57.2" width="6.5" height="6.8" rx="1.5" ${getAttr('core', 'core_superior')}/>
       <rect x="56" y="57.2" width="6.5" height="6.8" rx="1.5" ${getAttr('core', 'core_superior')}/>
-      <!-- Abdomen Inferior -->
       <rect x="48" y="65.6" width="6" height="8.2" rx="1.5" ${getAttr('core', 'core_inferior')}/>
       <rect x="56" y="65.6" width="6" height="8.2" rx="1.5" ${getAttr('core', 'core_inferior')}/>
 
       <!-- Pelvis neutra -->
-      <path d="M41 74.5 L69 74.5 L66 85 L55 88 L44 85 Z" fill="#181D26" stroke="#2D3545" stroke-width="0.9"/>
+      <path d="M41 74.5 L69 74.5 L66 85 L55 88 L44 85 Z" fill="var(--svg-body)" stroke="var(--svg-stroke)" stroke-width="0.9"/>
       <!-- Cuádriceps -->
       <path d="M42 85 L54 88 L52 121 L42 120 C40 108, 40 96, 42 85 Z" ${getAttr('cuadriceps')}/>
       <path d="M68 85 L56 88 L58 121 L68 120 C70 108, 70 96, 68 85 Z" ${getAttr('cuadriceps')}/>
-      <!-- Tibiales / pierna baja frente -->
+      <!-- Pierna baja frente -->
       <path d="M43 122 L51 122 L49 154 L44 154 Z" ${getAttr('gemelos', null, true)}/>
       <path d="M67 122 L59 122 L61 154 L66 154 Z" ${getAttr('gemelos', null, true)}/>
     </g>
 
-    <line x1="110" y1="14" x2="110" y2="156" stroke="#242933" stroke-width="1" stroke-dasharray="3 3"/>
+    <line x1="110" y1="14" x2="110" y2="156" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3"/>
 
     <!-- ESPALDA -->
     <g>
-      <ellipse cx="165" cy="14" rx="7.5" ry="9" fill="#181D26" stroke="#2D3545" stroke-width="1"/>
-      <rect x="161" y="22.5" width="8" height="5" rx="2" fill="#181D26" stroke="#2D3545" stroke-width="0.9"/>
+      <ellipse cx="165" cy="14" rx="7.5" ry="9" fill="var(--svg-body)" stroke="var(--svg-stroke)" stroke-width="1"/>
+      <rect x="161" y="22.5" width="8" height="5" rx="2" fill="var(--svg-body)" stroke="var(--svg-stroke)" stroke-width="0.9"/>
 
-      <!-- ESPALDA DIVIDIDA EN 3 SECCIONES (Media/Trapecio, Dorsales, Lumbar) -->
-      <!-- Espalda Media y Trapecio -->
+      <!-- ESPALDA DIVIDIDA EN 3 SECCIONES -->
       <path d="M161 25 L149 30 L165 42 L181 30 L169 25 Z" ${getAttr('espalda', 'espalda_media')}/>
       <path d="M156 38 L165 43 L174 38 L172 56 L165 59 L158 56 Z" ${getAttr('espalda', 'espalda_media')}/>
-      <!-- Dorsales -->
       <path d="M149 42 L156 42 L157 68 L151 67 C148 58, 148 50, 149 42 Z" ${getAttr('espalda', 'espalda_dorsales')}/>
       <path d="M181 42 L174 42 L173 68 L179 67 C182 58, 182 50, 181 42 Z" ${getAttr('espalda', 'espalda_dorsales')}/>
-      <!-- Espalda Baja / Lumbar -->
       <path d="M157 59.5 L173 59.5 L172 73.5 L158 73.5 Z" ${getAttr('espalda', 'espalda_lumbar')}/>
 
       <!-- Deltoides posterior -->
@@ -115,8 +106,8 @@ function buildBodyShapes(getAttr) {
       <path d="M177 122 L169 122 C168 132, 169 142, 171 154 L176 154 C178 142, 178 132, 177 122 Z" ${getAttr('gemelos')}/>
     </g>
 
-    <text x="55" y="169" text-anchor="middle" fill="#8B95A5" font-size="9" font-weight="700" letter-spacing="1.2">FRENTE</text>
-    <text x="165" y="169" text-anchor="middle" fill="#8B95A5" font-size="9" font-weight="700" letter-spacing="1.2">ESPALDA</text>
+    <text x="55" y="169" text-anchor="middle" fill="var(--text-secondary)" font-size="9" font-weight="700" letter-spacing="1.2">FRENTE</text>
+    <text x="165" y="169" text-anchor="middle" fill="var(--text-secondary)" font-size="9" font-weight="700" letter-spacing="1.2">ESPALDA</text>
   `;
 }
 
@@ -131,7 +122,7 @@ export function renderAnatomySVG(primary, secondaries = [], uid = 'm', region = 
   const filterId = `glow-${String(uid).replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
   const getAttr = (groupKey, subRegionKey = null, mutedPart = false) => {
-    if (mutedPart) return `fill="#1E2430" stroke="#333C4D" stroke-width="0.9"`;
+    if (mutedPart) return `fill="var(--svg-empty)" stroke="var(--svg-stroke)" stroke-width="0.9"`;
 
     const isPrimaryGroup = primary === groupKey || (primary === 'fullbody' && fullbodyHighlights.has(groupKey));
     const isSecondaryGroup = !isPrimaryGroup && secSet.has(groupKey);
@@ -150,7 +141,7 @@ export function renderAnatomySVG(primary, secondaries = [], uid = 'm', region = 
       return `fill="#F59E0B" fill-opacity="0.62" stroke="#F59E0B" stroke-width="0.9"`;
     }
 
-    return `fill="#1E2430" stroke="#333C4D" stroke-width="0.9"`;
+    return `fill="var(--svg-empty)" stroke="var(--svg-stroke)" stroke-width="0.9"`;
   };
 
   const ariaName = (region && SUB_REGION_LABELS[region]) || MUSCLE_LABELS[primary] || primary;
@@ -183,7 +174,7 @@ export function renderHeatmapSVG({
 }) {
   const getAttr = (groupKey, subRegionKey = null, mutedPart = false) => {
     if (mutedPart) {
-      return `fill="#181D26" stroke="#2B3240" stroke-width="0.85"`;
+      return `fill="var(--svg-body)" stroke="var(--svg-stroke)" stroke-width="0.85"`;
     }
 
     const useSub = !!(subRegionKey && Object.prototype.hasOwnProperty.call(regionValues, subRegionKey));
@@ -193,7 +184,7 @@ export function renderHeatmapSVG({
 
     const isSelected = selectedMuscle === groupKey;
     const isStale = staleSet.has(groupKey) && (valuesByMuscle[groupKey] || 0) === 0;
-    const stroke = isSelected ? '#F3F4F6' : (isStale ? '#F59E0B' : heat.stroke);
+    const stroke = isSelected ? 'var(--text-primary)' : (isStale ? '#F59E0B' : heat.stroke);
     const strokeWidth = isSelected ? '1.6' : (isStale ? '1.1' : '0.9');
     const dash = isStale && !isSelected ? ' stroke-dasharray="2.5 1.8"' : '';
     const label = (subRegionKey && SUB_REGION_LABELS[subRegionKey]) || MUSCLE_LABELS[groupKey] || groupKey;
