@@ -1,18 +1,19 @@
 // Pegar en Google Sheets -> Extensiones -> Apps Script
-// Luego: Implementar -> Nueva implementación (o Administrar implementaciones -> Editar -> Nueva versión)
-// Aplicación web -> Ejecutar como: Yo -> Quién tiene acceso: Cualquier persona
+// Luego: Implementar -> Administrar implementaciones -> Editar -> Nueva versión (mantiene la misma URL /exec)
 
 function doGet(e) {
   var action = (e && e.parameter && e.parameter.action) ? e.parameter.action : 'load';
   if (action === 'load') {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName('EstadoApp');
-    if (!sheet) {
+    if (!sheet || sheet.getLastRow() < 2) {
       return ContentService.createTextOutput(JSON.stringify({ ok: true, state: null }))
         .setMimeType(ContentService.MimeType.JSON);
     }
-    var raw = sheet.getRange('A2').getValue();
-    return ContentService.createTextOutput(JSON.stringify({ ok: true, state: raw ? JSON.parse(raw) : null }))
+    var lastRow = sheet.getLastRow();
+    var values = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    var joined = values.map(function(r) { return r[0] ? String(r[0]) : ''; }).join('');
+    return ContentService.createTextOutput(JSON.stringify({ ok: true, state: joined ? JSON.parse(joined) : null }))
       .setMimeType(ContentService.MimeType.JSON);
   }
   return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON);
@@ -28,10 +29,20 @@ function doPost(e) {
       var state = payload.state || {};
       var prs = payload.prs || [];
 
-      // 1. EstadoApp (JSON completo incluyendo perfiles, rutinas e historial de rotación)
-      var shState = getOrCreateSheet(ss, 'EstadoApp', ['JSON_Estado', 'Actualizado']);
-      shState.getRange('A2').setValue(JSON.stringify(state));
+      // 1. EstadoApp dividido en bloques de 45.000 chars por fila (sin límite de 50.000 por celda)
+      var shState = getOrCreateSheet(ss, 'EstadoApp', ['JSON_Estado', 'Actualizado', 'Bloques']);
+      var serialized = JSON.stringify(state);
+      var chunkSize = 45000;
+      var chunks = [];
+      for (var i = 0; i < serialized.length; i += chunkSize) {
+        chunks.push([serialized.slice(i, i + chunkSize)]);
+      }
+      if (chunks.length === 0) chunks.push(['{}']);
+      var prevLast = shState.getLastRow();
+      if (prevLast > 1) shState.getRange(2, 1, prevLast - 1, 3).clearContent();
+      shState.getRange(2, 1, chunks.length, 1).setValues(chunks);
       shState.getRange('B2').setValue(new Date().toISOString());
+      shState.getRange('C2').setValue(chunks.length);
 
       // Resolver lista de perfiles (multi-perfil o perfil único)
       var multi = (state._multiProfile && state._multiProfile.profiles) ? state._multiProfile.profiles : null;

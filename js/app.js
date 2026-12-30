@@ -677,6 +677,114 @@ function renderProfileModalList() {
   });
 }
 
+function compactStateForSync(rawState) {
+  const s = mergeStateSafely(rawState);
+
+  // 1) Compactar rutinas quitando defaults/nulos reconstruibles
+  const routines = (s.routines || []).map(rut => ({
+    id: rut.id,
+    name: rut.name,
+    ...(rut.isPreset ? { isPreset: true } : {}),
+    createdAt: rut.createdAt,
+    days: (rut.days || []).map(d => ({
+      id: d.id,
+      shortDay: d.shortDay,
+      env: d.env,
+      title: d.title,
+      muscles: d.muscles,
+      durationMin: d.durationMin,
+      exerciseCount: d.exerciseCount,
+      style: d.style,
+      ...(d.env === 'casa' ? { homeEquipment: d.homeEquipment } : {}),
+      slots: (d.slots || []).map(sl => ({
+        slotId: sl.slotId,
+        libId: sl.libId,
+        ...(sl.todayLibId ? { todayLibId: sl.todayLibId } : {}),
+        setsCount: sl.setsCount,
+        target: sl.target,
+        restSec: sl.restSec,
+        ...(sl.altIds && sl.altIds.length ? { altIds: sl.altIds } : {}),
+        ...(sl.isoDefaultSec && sl.isoDefaultSec !== 45 ? { isoDefaultSec: sl.isoDefaultSec } : {}),
+        ...(sl.locked ? { locked: true } : {})
+      }))
+    }))
+  }));
+
+  // 2) Guardar solo series en curso que tengan algún dato real (no guardar casillas vacías)
+  const activeSetsByRoutine = {};
+  Object.entries(s.activeSetsByRoutine || {}).forEach(([rutId, daysMap]) => {
+    const cleanDays = {};
+    Object.entries(daysMap || {}).forEach(([dayId, slotsMap]) => {
+      const cleanSlots = {};
+      Object.entries(slotsMap || {}).forEach(([slotId, setsArr]) => {
+        if (!Array.isArray(setsArr)) return;
+        const hasAnyData = setsArr.some(st => (st.weight !== '' && st.weight != null) || (st.reps !== '' && st.reps != null) || st.done);
+        if (hasAnyData) {
+          cleanSlots[slotId] = setsArr.map(st => ({
+            weight: st.weight ?? '',
+            reps: st.reps ?? '',
+            ...(st.done ? { done: true } : {}),
+            ...(st.isPR ? { isPR: true } : {})
+          }));
+        }
+      });
+      if (Object.keys(cleanSlots).length > 0) cleanDays[dayId] = cleanSlots;
+    });
+    if (Object.keys(cleanDays).length > 0) activeSetsByRoutine[rutId] = cleanDays;
+  });
+
+  // 3) Compactar historial eliminando metadatos derivables del catálogo
+  const history = (s.history || []).map(sess => ({
+    id: sess.id,
+    date: sess.date,
+    ...(sess.routineId ? { routineId: sess.routineId } : {}),
+    dayId: sess.dayId,
+    dayTitle: sess.dayTitle,
+    env: sess.env,
+    durationSec: sess.durationSec || 0,
+    completedSets: sess.completedSets || 0,
+    totalVolume: sess.totalVolume || 0,
+    exercises: (sess.exercises || []).map(ex => {
+      const inCatalog = !!(ex.libId && EXERCISES_BY_ID[ex.libId]);
+      return {
+        ...(ex.libId ? { libId: ex.libId } : {}),
+        name: ex.name,
+        ...(!inCatalog && ex.primary ? { primary: ex.primary } : {}),
+        ...(!inCatalog && ex.muscle ? { muscle: ex.muscle } : {}),
+        ...(!inCatalog && ex.isTimed ? { isTimed: true } : {}),
+        sets: (ex.sets || []).map(st => {
+          const item = { weight: st.weight ?? 0, reps: st.reps ?? 0 };
+          if (st.rawWeight && String(st.rawWeight) !== String(item.weight)) item.rawWeight = st.rawWeight;
+          if (st.rawReps && String(st.rawReps) !== String(item.reps)) item.rawReps = st.rawReps;
+          return item;
+        })
+      };
+    })
+  }));
+
+  // 4) Compactar lastPerformance solo con entradas no vacías
+  const lastPerformance = {};
+  Object.entries(s.lastPerformance || {}).forEach(([k, arr]) => {
+    if (!Array.isArray(arr)) return;
+    const hasVal = arr.some(st => (st.weight !== '' && st.weight != null) || (st.reps !== '' && st.reps != null));
+    if (hasVal) lastPerformance[k] = arr.map(st => ({ weight: st.weight ?? '', reps: st.reps ?? '' }));
+  });
+
+  return {
+    version: 4,
+    activeRoutineId: s.activeRoutineId,
+    routines,
+    currentDayId: s.currentDayId,
+    activeSetsByRoutine,
+    friends: s.friends || [],
+    rotationHistory: (s.rotationHistory || []).slice(-60),
+    lastPerformance,
+    history,
+    weights: s.weights || [],
+    settings: s.settings
+  };
+}
+
 function buildSyncEnvelope() {
   const profilesMap = {};
   profiles.forEach(p => {
@@ -686,14 +794,14 @@ function buildSyncEnvelope() {
       name: p.name,
       createdAt: p.createdAt,
       updatedAt: p.updatedAt || p.createdAt,
-      state: pState
+      state: compactStateForSync(pState)
     };
   });
 
+  // Sin duplicar el estado en la raíz: reduce el tamaño >80% y evita superar los 50.000 caracteres por celda en Sheets
   return {
-    ...state,
     _multiProfile: {
-      version: 1,
+      version: 2,
       activeProfileId,
       profiles: profilesMap
     }
